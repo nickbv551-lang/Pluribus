@@ -1,0 +1,165 @@
+import json
+import tempfile
+import unittest
+from contextlib import closing
+from pathlib import Path
+from unittest.mock import Mock
+
+from pluribus.bot import Bot
+from pluribus.storage import last_update, open_database
+from pluribus.telegram import TelegramError, flush_outbox
+
+
+def message(user, text=None, **fields):
+    telegram_user = {"id": user, "first_name": f"Участник {user}", "username": f"user{user}"}
+    body = {"chat": {"id": user, "type": "private"}, "from": telegram_user, **fields}
+    if text is not None:
+        body["text"] = text
+    return {"message": body}
+
+
+def callback(user, data):
+    body = message(user)["message"]
+    return {"callback_query": {"id": "callback", "from": body["from"], "message": body, "data": data}}
+
+
+class BotTest(unittest.TestCase):
+    def setUp(self):
+        self.db = open_database(":memory:")
+        self.addCleanup(self.db.close)
+        self.bot = Bot(self.db, "PluribusTestBot")
+        self.update_id = 0
+
+    def update(self, data):
+        self.update_id += 1
+        update = {"update_id": self.update_id, **data}
+        self.bot.process_update(update)
+        return update
+
+    def outbox(self, chat_id):
+        messages = []
+        for row in self.db.execute("SELECT * FROM outbox ORDER BY id"):
+            payload = json.loads(row["payload"])
+            if payload["chat_id"] == chat_id:
+                messages.append((row["method"], payload))
+        return messages
+
+    def click(self, user, text):
+        _, payload = self.outbox(user)[-1]
+        for row in payload["reply_markup"]["inline_keyboard"]:
+            for key in row:
+                if key["text"] == text:
+                    return self.update(callback(user, key["callback_data"]))
+        self.fail(f"Button missing: {text}")
+
+    def connect(self, recipient):
+        self.update(message(1, "/network"))
+        self.click(1, "Создать ссылку-приглашение")
+        _, invitation = self.outbox(1)[-1]
+        payload = invitation["text"].split("?start=")[1]
+        self.update(message(recipient, f"/start {payload}"))
+        self.click(recipient, "Добавить в сеть")
+        return payload
+
+    def create_ping(self, recipient=None, cell="B1 Взять", **content):
+        self.update(message(1, "/ping"))
+        _, matrix = self.outbox(1)[-1]
+        self.assertEqual([len(row) for row in matrix["reply_markup"]["inline_keyboard"]], [3, 3, 3, 1])
+        self.click(1, cell)
+        self.update(message(1, **content))
+        if recipient:
+            return self.click(1, f"Участник {recipient} (@user{recipient})")
+        count = self.db.execute("SELECT COUNT(*) FROM contacts WHERE user_id = 1").fetchone()[0]
+        return self.click(1, f"Отправить в мою сеть ({count})")
+
+    def test_text_ping_details_and_acceptance(self):
+        self.connect(2)
+        self.connect(3)
+        update = self.create_ping(recipient=2, text="Ищу мотомастерскую")
+        self.bot.process_update(update)
+        method, ping = self.outbox(2)[-1]
+        self.assertEqual(method, "sendMessage")
+        self.assertIn("B1 · Взять информацию", ping["text"])
+        self.assertIn("Ищу мотомастерскую", ping["text"])
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM pings").fetchone()[0], 1)
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM deliveries").fetchone()[0], 1)
+
+        self.update(callback(3, "accept:1"))
+        self.assertEqual(self.db.execute("SELECT status FROM deliveries").fetchone()[0], "pending")
+        self.click(2, "Запросить подробности")
+        self.click(1, "Ответить")
+        self.update(message(1, "Предпочтительно рядом с Банг-Тао"))
+        self.assertIn("Банг-Тао", self.outbox(2)[-1][1]["text"])
+        self.click(2, "Принять")
+        links = [self.outbox(user)[-1][1]["reply_markup"]["inline_keyboard"][0][0]["url"] for user in (1, 2)]
+        self.assertEqual(links, ["https://t.me/user2", "https://t.me/user1"])
+
+        sender_count = len(self.outbox(1))
+        self.update(callback(2, "decline:1"))
+        self.assertEqual(len(self.outbox(1)), sender_count)
+        self.assertEqual(self.db.execute("SELECT status FROM deliveries").fetchone()[0], "accepted")
+
+    def test_network_voice_and_independent_responses(self):
+        self.connect(2)
+        self.connect(3)
+        self.create_ping(cell="A2 Отдать", voice={"file_id": "voice-file"}, caption="Описание")
+        for user in (2, 3):
+            method, payload = self.outbox(user)[-1]
+            self.assertEqual(method, "sendVoice")
+            self.assertEqual(payload["voice"], "voice-file")
+            self.assertIn("Описание", payload["caption"])
+        self.click(2, "Отказаться")
+        self.click(3, "Принять")
+        states = self.db.execute("SELECT status FROM deliveries ORDER BY recipient").fetchall()
+        self.assertEqual([row["status"] for row in states], ["declined", "accepted"])
+
+    def test_video_keeps_full_caption(self):
+        self.connect(2)
+        caption = "x" * 1024
+        self.create_ping(recipient=2, cell="C3 Породить", video={"file_id": "video-file"}, caption=caption)
+        heading, video = self.outbox(2)[-2:]
+        self.assertIn("C3 · Породить состояние", heading[1]["text"])
+        self.assertEqual(video[0], "sendVideo")
+        self.assertEqual(video[1]["video"], "video-file")
+        self.assertEqual(video[1]["caption"], caption)
+
+    def test_invitation_is_one_time_and_draft_survives_connecting(self):
+        self.update(message(1, "/ping"))
+        self.click(1, "C2 Отдать")
+        self.update(message(1, "Помогу настроиться на выступление"))
+        audience = self.outbox(1)[-1][1]
+        refresh = audience["reply_markup"]["inline_keyboard"][1][0]["callback_data"]
+        invitation = self.connect(2)
+        self.update(message(3, f"/start {invitation}"))
+        self.assertIn("уже использовано", self.outbox(3)[-1][1]["text"])
+        self.update(callback(1, refresh))
+        self.click(1, "Участник 2 (@user2)")
+        self.assertIn("настроиться", self.outbox(2)[-1][1]["text"])
+
+    def test_outbox_retries_without_overtaking_earlier_message(self):
+        self.update(message(1, "/start"))
+        self.update(message(1, "/network"))
+        self.update(message(2, "/start"))
+        api = Mock()
+        api.call.side_effect = TelegramError("sendMessage", 429, 10)
+        flush_outbox(self.db, api)
+        flush_outbox(self.db, api)
+        self.assertEqual(api.call.call_count, 1)
+        api.reset_mock()
+        api.call.side_effect = None
+        with self.db:
+            self.db.execute("UPDATE outbox SET due_at = 0")
+        flush_outbox(self.db, api)
+        self.assertEqual([call.kwargs["chat_id"] for call in api.call.call_args_list], [1, 1, 2])
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM outbox").fetchone()[0], 0)
+
+    def test_pending_updates_and_outbox_survive_restart(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = str(Path(folder) / "data" / "pluribus.db")
+            with closing(open_database(path)) as db:
+                update = {"update_id": 42, **message(7, "/start")}
+                Bot(db, "PluribusTestBot").process_update(update)
+            with closing(open_database(path)) as db:
+                self.assertEqual(last_update(db), 42)
+                Bot(db, "PluribusTestBot").process_update(update)
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM outbox").fetchone()[0], 1)

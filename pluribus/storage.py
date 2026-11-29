@@ -1,0 +1,119 @@
+import json
+import sqlite3
+import time
+from pathlib import Path
+
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL,
+    username TEXT
+);
+
+CREATE TABLE IF NOT EXISTS invitations (
+    token TEXT PRIMARY KEY,
+    owner INTEGER NOT NULL REFERENCES users(id),
+    expires_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS contacts (
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    peer_id INTEGER NOT NULL REFERENCES users(id),
+    PRIMARY KEY (user_id, peer_id),
+    CHECK (user_id <> peer_id)
+);
+
+CREATE TABLE IF NOT EXISTS drafts (
+    owner INTEGER PRIMARY KEY REFERENCES users(id),
+    token TEXT NOT NULL,
+    cell TEXT,
+    kind TEXT,
+    content TEXT,
+    caption TEXT
+);
+
+CREATE TABLE IF NOT EXISTS pings (
+    id INTEGER PRIMARY KEY,
+    owner INTEGER NOT NULL REFERENCES users(id),
+    cell TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    content TEXT NOT NULL,
+    caption TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS deliveries (
+    ping_id INTEGER NOT NULL REFERENCES pings(id),
+    recipient INTEGER NOT NULL REFERENCES users(id),
+    status TEXT NOT NULL DEFAULT 'pending'
+        CHECK (status IN ('pending', 'details', 'accepted', 'declined')),
+    clarification TEXT,
+    PRIMARY KEY (ping_id, recipient)
+);
+
+CREATE TABLE IF NOT EXISTS reply_drafts (
+    owner INTEGER PRIMARY KEY REFERENCES users(id),
+    ping_id INTEGER NOT NULL,
+    recipient INTEGER NOT NULL,
+    FOREIGN KEY (ping_id, recipient) REFERENCES deliveries(ping_id, recipient)
+);
+
+CREATE TABLE IF NOT EXISTS outbox (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    method TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    due_at INTEGER NOT NULL DEFAULT 0,
+    attempts INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS polling_cursor (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    update_id INTEGER NOT NULL,
+    received_at INTEGER NOT NULL
+);
+"""
+
+
+def open_database(path: str) -> sqlite3.Connection:
+    if path != ":memory:":
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+    db = sqlite3.connect(path)
+    db.row_factory = sqlite3.Row
+    db.execute("PRAGMA foreign_keys = ON")
+    db.execute("PRAGMA journal_mode = WAL")
+    db.executescript(SCHEMA)
+    return db
+
+
+def queue(db: sqlite3.Connection, method: str, **payload) -> None:
+    db.execute(
+        "INSERT INTO outbox (method, payload) VALUES (?, ?)",
+        (method, json.dumps(payload, ensure_ascii=False)),
+    )
+
+
+def send(db: sqlite3.Connection, chat_id: int, text: str, buttons=None) -> None:
+    payload = {"chat_id": chat_id, "text": text, "link_preview_options": {"is_disabled": True}}
+    if buttons:
+        payload["reply_markup"] = {"inline_keyboard": buttons}
+    queue(db, "sendMessage", **payload)
+
+
+def remember_update(db: sqlite3.Connection, update_id: int) -> None:
+    db.execute(
+        """
+        INSERT INTO polling_cursor VALUES (1, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+            update_id = excluded.update_id, received_at = excluded.received_at
+        """,
+        (update_id, int(time.time())),
+    )
+
+
+def last_update(db: sqlite3.Connection) -> int | None:
+    # Telegram may choose a new, unrelated update ID after a week without updates.
+    row = db.execute(
+        "SELECT update_id FROM polling_cursor WHERE received_at > ?",
+        (int(time.time()) - 6 * 24 * 3600,),
+    ).fetchone()
+    return row["update_id"] if row else None
