@@ -1,0 +1,13 @@
+"""Stage the shared bot files for Wrangler's Python module collector."""
+from pathlib import Path
+from shutil import copyfile
+
+
+ROOT = Path(__file__).resolve().parent
+OUTPUT = ROOT / ".worker"
+MODULES = ("worker/cloudflare_app.py", "pluribus/__init__.py", "pluribus/bot.py", "pluribus/storage.py")
+
+for filepath in MODULES:
+    target = OUTPUT / filepath.removeprefix("worker/")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    copyfile(ROOT / filepath, target)

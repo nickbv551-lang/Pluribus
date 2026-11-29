@@ -1,7 +1,12 @@
+from __future__ import annotations
+
 import json
-import sqlite3
 import time
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    import sqlite3
 
 
 SCHEMA = """
@@ -75,6 +80,8 @@ CREATE TABLE IF NOT EXISTS polling_cursor (
 
 
 def open_database(path: str) -> sqlite3.Connection:
+    import sqlite3
+
     if path != ":memory:":
         Path(path).parent.mkdir(parents=True, exist_ok=True)
     db = sqlite3.connect(path)

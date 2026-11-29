@@ -74,23 +74,26 @@ class Bot:
             previous_id = last_update(self.db)
             if previous_id is not None and update_id <= previous_id:
                 return
-            callback = update.get("callback_query")
-            message = callback.get("message") if callback else update.get("message")
-            if message and message["chat"]["type"] == "private":
-                person = callback["from"] if callback else message["from"]
-                owner = person["id"]
-                self.db.execute(
-                    """
-                    INSERT INTO users VALUES (?, ?, ?)
-                    ON CONFLICT(id) DO UPDATE SET name = excluded.name, username = excluded.username
-                    """,
-                    (owner, person["first_name"].strip()[:64] or "Участник", person.get("username")),
-                )
-                if callback:
-                    self.callback(owner, callback.get("data", ""))
-                else:
-                    self.message(owner, message)
+            self.handle_update(update)
             remember_update(self.db, update_id)
+
+    def handle_update(self, update):
+        callback = update.get("callback_query")
+        message = callback.get("message") if callback else update.get("message")
+        if message and message["chat"]["type"] == "private":
+            person = callback["from"] if callback else message["from"]
+            owner = person["id"]
+            self.db.execute(
+                """
+                INSERT INTO users VALUES (?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET name = excluded.name, username = excluded.username
+                """,
+                (owner, person["first_name"].strip()[:64] or "Участник", person.get("username")),
+            )
+            if callback:
+                self.callback(owner, callback.get("data", ""))
+            else:
+                self.message(owner, message)
 
     def message(self, owner, message):
         text = message.get("text", "")
@@ -154,8 +157,8 @@ class Bot:
 
     def network(self, owner):
         total = self.db.execute(
-            "SELECT COUNT(*) FROM contacts WHERE user_id = ?", (owner,),
-        ).fetchone()[0]
+            "SELECT COUNT(*) AS total FROM contacts WHERE user_id = ?", (owner,),
+        ).fetchone()["total"]
         send(
             self.db, owner,
             f"Участников в вашей сети: {total}. Приглашение можно использовать один раз.",
@@ -201,8 +204,9 @@ class Bot:
         peer = inviter["id"]
         self.db.execute("DELETE FROM invitations WHERE token = ?", (token,))
         added = self.db.execute(
-            "INSERT OR IGNORE INTO contacts VALUES (?, ?), (?, ?)", (owner, peer, peer, owner),
-        ).rowcount
+            "INSERT OR IGNORE INTO contacts VALUES (?, ?), (?, ?) RETURNING user_id",
+            (owner, peer, peer, owner),
+        ).fetchall()
         send(
             self.db, owner, f'{label(inviter)} в вашей сети.',
             [[button("Создать пинг", "new")]],
@@ -315,9 +319,9 @@ class Bot:
             return
 
         ping_id = self.db.execute(
-            "INSERT INTO pings (owner, cell, kind, content, caption) VALUES (?, ?, ?, ?, ?)",
+            "INSERT INTO pings (owner, cell, kind, content, caption) VALUES (?, ?, ?, ?, ?) RETURNING id",
             (owner, draft["cell"], draft["kind"], draft["content"], draft["caption"]),
-        ).lastrowid
+        ).fetchone()["id"]
         sender = self.db.execute("SELECT * FROM users WHERE id = ?", (owner,)).fetchone()
         heading = f'Пинг №{ping_id} от {label(sender)}\n{draft["cell"]} · {CELLS[draft["cell"]]}'
         buttons = response_buttons(ping_id)
