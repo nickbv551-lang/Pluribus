@@ -9,16 +9,18 @@ from urllib.parse import urlsplit
 
 from js import AbortSignal, Object, fetch
 from pyodide.ffi import create_proxy, to_js
-from workers import DurableObject, Response, WorkerEntrypoint
+from workers import Blob, DurableObject, FormData, Response, WorkerEntrypoint
 
 from admin_auth import AUTH_SCHEMA, LOGIN_TTL, SESSION_TTL, AdminAuth
-from pluribus.bot import Bot, COMMANDS
+from pluribus.admin_data import activity_filters, activity_page, save_welcome, welcome_settings
+from pluribus.bot import Bot, COMMANDS, fits
 from pluribus.storage import SCHEMA
 
 
 HOURS_48 = 48 * 3600
 LOGIN_COOKIE = "__Host-pluribus-login"
 SESSION_COOKIE = "__Host-pluribus-session"
+MAX_WELCOME_PHOTO = 5 * 1024 * 1024
 
 
 class Cursor:
@@ -84,19 +86,17 @@ def matches(actual, expected):
     return hmac.compare_digest(actual.encode(), expected.encode())
 
 
-async def telegram(token, method, **payload):
+async def telegram(token, method, *, form=None, **payload):
+    options = {"method": "POST", "signal": AbortSignal.timeout(12000 if form else 7000)}
+    if form is None:
+        options["headers"] = {"Content-Type": "application/json"}
+        options["body"] = json.dumps(payload, ensure_ascii=False)
+    else:
+        options["body"] = form.js_object
     try:
         response = await fetch(
             f"https://api.telegram.org/bot{token}/{method}",
-            to_js(
-                {
-                    "method": "POST",
-                    "headers": {"Content-Type": "application/json"},
-                    "body": json.dumps(payload, ensure_ascii=False),
-                    "signal": AbortSignal.timeout(7000),
-                },
-                dict_converter=Object.fromEntries,
-            ),
+            to_js(options, dict_converter=Object.fromEntries),
         )
         data = (await response.json()).to_py()
     except Exception:
@@ -144,7 +144,9 @@ class Default(WorkerEntrypoint):
         db = self.env.PLURIBUS.getByName("pluribus")
         if url.path in {"/admin/login", "/admin/login/start", "/admin/login/finish", "/admin/logout"}:
             return await self.login(request, url, db)
-        if url.path not in {"/admin/status", "/admin/connect"}:
+        if url.path not in {
+            "/admin/status", "/admin/connect", "/admin/welcome", "/admin/welcome/preview", "/admin/activity",
+        }:
             return json_reply({"error": "Not found"}, 404)
         return await self.admin(request, url, db)
 
@@ -203,6 +205,19 @@ class Default(WorkerEntrypoint):
         token = telegram_token(self.env)
         callback_url = f"https://{url.netloc}/telegram"
 
+        if url.path == "/admin/activity" and request.method == "GET":
+            try:
+                filters = activity_filters(url.query)
+            except ValueError:
+                return json_reply({"error": "Проверьте фильтры журнала."}, 400, cors)
+            return json_reply(json.loads(await db.activity(json.dumps(filters))), headers=cors)
+
+        if url.path == "/admin/welcome" and request.method == "GET":
+            return json_reply(json.loads(await db.welcome()), headers=cors)
+
+        if url.path in {"/admin/welcome", "/admin/welcome/preview"} and request.method == "POST":
+            return await self.edit_welcome(request, db, cors, preview=url.path.endswith("/preview"))
+
         if url.path == "/admin/status" and request.method == "GET":
             status = json.loads(await db.stats())
             status["tokenConfigured"] = bool(token)
@@ -247,6 +262,48 @@ class Default(WorkerEntrypoint):
             return json_reply({"username": me["username"]}, headers=cors)
 
         return json_reply({"error": "Method not allowed"}, 405, cors)
+
+    async def edit_welcome(self, request, db, cors, *, preview):
+        size = request.headers.get("Content-Length") or ""
+        if size.isdecimal() and int(size) > MAX_WELCOME_PHOTO + 65536:
+            return json_reply({"error": "Фото должно быть меньше 5 МБ."}, 413, cors)
+        try:
+            form = await request.form_data()
+        except (TypeError, ValueError, OSError):
+            return json_reply({"error": "Форму приветствия не удалось прочитать."}, 400, cors)
+        text = form.get("text")
+        if not isinstance(text, str) or not text.strip() or not fits(text.strip(), 3000):
+            return json_reply({"error": "Введите приветствие длиной до 3000 символов."}, 400, cors)
+        text = text.strip()
+        remove = form.get("remove") == "1"
+        upload = form.get("photo")
+        if upload is not None and (
+            remove or not isinstance(upload, Blob) or not 0 < upload.size <= MAX_WELCOME_PHOTO
+            or upload.content_type not in {"image/jpeg", "image/png"}
+        ):
+            return json_reply({"error": "Выберите фото JPG или PNG до 5 МБ."}, 400, cors)
+
+        owner = admin_telegram_id(self.env)
+        token = telegram_token(self.env)
+        if (upload is not None or preview) and not (owner and token):
+            message = "Для фото и предпросмотра подключите бота и укажите Telegram ID администратора."
+            return json_reply({"error": message}, 503, cors)
+
+        photo = "" if remove else None
+        if upload is not None:
+            try:
+                result = await telegram(token, "sendPhoto", form=FormData({"chat_id": str(owner), "photo": upload}))
+            except TelegramFailure:
+                message = "Telegram не принял фото. Проверьте файл и убедитесь, что открыт чат с ботом."
+                return json_reply({"error": message}, 502, cors)
+            photo = result["photo"][-1]["file_id"]
+
+        if preview:
+            # Telegram already delivered the uploaded photo to the administrator.
+            await db.preview_welcome(text, "" if upload is not None else photo)
+            return json_reply({"ok": True}, headers=cors)
+        await db.set_welcome(text, photo)
+        return json_reply(json.loads(await db.welcome()), headers=cors)
 
 
 class PluribusStore(DurableObject):
@@ -310,6 +367,25 @@ class PluribusStore(DurableObject):
 
     def logout(self, token):
         self.auth.logout(token)
+
+    def welcome(self):
+        current = welcome_settings(self.db)
+        return json.dumps({"text": current["text"], "hasPhoto": bool(current["photo"])}, ensure_ascii=False)
+
+    def set_welcome(self, text, photo):
+        save_welcome(self.db, text, photo)
+
+    async def preview_welcome(self, text, photo):
+        def apply():
+            current = welcome_settings(self.db)
+            draft = {"text": text, "photo": current["photo"] if photo is None else photo}
+            Bot(self.db, self.username()).menu(self.auth.owner, welcome=draft)
+
+        self.transaction(apply)
+        await self.schedule_outbox()
+
+    def activity(self, filters):
+        return json.dumps(activity_page(self.db, json.loads(filters)), ensure_ascii=False)
 
     def stats(self):
         totals = dict(self.db.execute(

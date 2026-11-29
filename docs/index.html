@@ -8,6 +8,7 @@
   <title>Pluribus · Админ-панель</title>
   <link rel="stylesheet" href="./styles.css">
   <script src="./admin.js" defer></script>
+  <script src="./admin-tools.js" defer></script>
 </head>
 <body>
   <header class="masthead">
@@ -74,6 +75,55 @@
           <div><dt>Приняли</dt><dd id="accepted"></dd></div>
           <div><dt>Отказались</dt><dd id="declined"></dd></div>
         </dl>
+      </div>
+      <div id="admin-tools" hidden>
+        <section class="card admin-section" aria-labelledby="welcome-title">
+          <h2 id="welcome-title">Приветствие в боте</h2>
+          <form id="welcome-form">
+            <label for="welcome-text">Текст команды /start</label>
+            <textarea id="welcome-text" rows="7" maxlength="3000" required></textarea>
+            <label for="welcome-photo">Фото перед приветствием</label>
+            <input id="welcome-photo" type="file" accept="image/jpeg,image/png">
+            <p id="welcome-photo-info" class="hint"></p>
+            <label class="check" id="welcome-remove-label" hidden><input id="welcome-remove" type="checkbox"> Убрать сохранённое фото</label>
+            <p class="hint">JPG или PNG до 5 МБ. При загрузке бот пришлёт фото вам в Telegram.</p>
+            <div class="actions">
+              <button type="submit" id="welcome-save" disabled>Сохранить</button>
+              <button type="button" class="secondary" id="welcome-preview" disabled>Предпросмотр в Telegram</button>
+            </div>
+            <p id="welcome-message" class="tool-message" role="status" hidden></p>
+          </form>
+        </section>
+        <section class="card admin-section" aria-labelledby="activity-title">
+          <h2 id="activity-title">Журнал активности</h2>
+          <form id="activity-filters">
+            <div class="filter-fields">
+              <label>Участник <input id="activity-user" type="search" maxlength="80" placeholder="Имя, @username или ID"></label>
+              <label>Ячейка <select id="activity-cell"><option value="">Все ячейки</option></select></label>
+              <label>С даты <input id="activity-start" type="date"></label>
+              <label>До даты включительно <input id="activity-end" type="date"></label>
+            </div>
+            <div class="actions">
+              <button type="submit" id="activity-apply">Применить фильтры</button>
+              <button type="button" class="secondary" id="activity-export" disabled>Скачать CSV</button>
+            </div>
+          </form>
+          <p id="activity-message" class="tool-message" role="status" hidden></p>
+          <h3>Отправленные пинги по ячейкам</h3>
+          <div id="activity-cells" class="cell-totals"></div>
+          <p id="activity-frequency" class="hint"></p>
+          <h3>Самые активные авторы</h3>
+          <ul id="activity-authors" class="author-totals"></ul>
+          <h3>События</h3>
+          <div class="journal-scroll" tabindex="0" role="region" aria-label="События журнала">
+            <table class="journal">
+              <thead><tr><th scope="col">Когда</th><th scope="col">Участник</th><th scope="col">Действие</th><th scope="col">Пинг</th><th scope="col">Ячейка</th><th scope="col">Тип</th></tr></thead>
+              <tbody id="activity-events"></tbody>
+            </table>
+          </div>
+          <p id="activity-empty" class="hint" hidden>Событий по этим фильтрам пока нет.</p>
+          <button id="activity-more" class="secondary journal-more" type="button" hidden>Показать ещё</button>
+        </section>
       </div>
     </section>
   </main>

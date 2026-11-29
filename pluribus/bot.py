@@ -1,6 +1,8 @@
 import secrets
 import time
+from html import escape
 
+from .admin_data import log_activity, welcome_settings
 from .storage import last_update, queue, remember_update, send
 
 
@@ -9,7 +11,7 @@ MATRIX = (
     ("B", "информацию"),
     ("C", "состояние"),
 )
-ACTIONS = ("Взять", "Отдать", "Породить")
+ACTIONS = ("Взять", "Отдать", "Создать")
 CELLS = {
     f"{row}{column}": f"{action} {subject}"
     for row, subject in MATRIX
@@ -102,6 +104,7 @@ class Bot:
         parts = text.split(maxsplit=1)
         command = parts[0].split("@", 1)[0] if parts and parts[0].startswith("/") else ""
         if command == "/start":
+            log_activity(self.db, owner, "start")
             if len(parts) == 2 and parts[1].startswith("join_"):
                 self.offer_invitation(owner, parts[1][5:])
             else:
@@ -138,7 +141,11 @@ class Bot:
             if all(value.isascii() and value.isdecimal() for value in (ping_id, recipient)):
                 self.start_clarification(owner, int(ping_id), int(recipient))
 
-    def menu(self, owner):
+    def menu(self, owner, *, welcome=None):
+        if welcome is None:
+            welcome = welcome_settings(self.db)
+        if welcome["photo"]:
+            queue(self.db, "sendPhoto", chat_id=owner, photo=welcome["photo"])
         widths = tuple(map(len, ACTIONS))
         header = " " * 11 + " ".join(ACTIONS)
         rows = [
@@ -148,13 +155,7 @@ class Bot:
         matrix = "\n".join(line.rstrip() for line in [header, *rows])
         send(
             self.db, owner,
-            "<b>Пинг</b> — короткое сообщение о том, что вы хотите попросить, предложить или создать вместе. "
-            "К пингу можно приложить текст, голосовое или видео.\n\n"
-            "Выберите одну ячейку: строка показывает, о чём пинг, а столбец — что вы хотите сделать.\n"
-            f"<pre>{matrix}</pre>"
-            "Например, <b>B1 · Взять информацию</b> — «Подскажите хорошую мотомастерскую».\n\n"
-            "Получатель сначала увидит ячейку и сам решит, открыть пинг или отказаться. "
-            "Чтобы отправить первый пинг, добавьте знакомого по ссылке в разделе «Моя сеть».",
+            f"{escape(welcome['text'])}\n\n<b>Матрица намерений</b>\n<pre>{matrix}</pre>",
             [[button("Создать пинг", "new")], [button("Моя сеть", "network")]],
             parse_mode="HTML",
         )
@@ -226,6 +227,7 @@ class Bot:
             [[button("Создать пинг", "new")]],
         )
         if added:
+            log_activity(self.db, owner, "joined")
             person = self.db.execute("SELECT * FROM users WHERE id = ?", (owner,)).fetchone()
             send(self.db, peer, f'{label(person)} добавился в вашу сеть.')
 
@@ -336,6 +338,7 @@ class Bot:
             "INSERT INTO pings (owner, cell, kind, content, caption) VALUES (?, ?, ?, ?, ?) RETURNING id",
             (owner, draft["cell"], draft["kind"], draft["content"], draft["caption"]),
         ).fetchone()["id"]
+        log_activity(self.db, owner, "sent", ping_id)
         sender = self.db.execute("SELECT * FROM users WHERE id = ?", (owner,)).fetchone()
         heading = ping_heading(ping_id, sender, draft["cell"])
         buttons = response_buttons(ping_id, preview=True)
@@ -394,6 +397,7 @@ class Bot:
                 )
                 heading = ping_heading(ping_id, sender, sender["cell"])
                 self.queue_ping(recipient, sender, heading, response_buttons(ping_id))
+                log_activity(self.db, recipient, "viewed", ping_id)
             elif sender["viewed"]:
                 send(self.db, recipient, "Этот пинг уже открыт.")
             return
@@ -413,6 +417,7 @@ class Bot:
             "UPDATE deliveries SET status = ? WHERE ping_id = ? AND recipient = ?",
             (status, ping_id, recipient),
         )
+        log_activity(self.db, recipient, status, ping_id)
         peer = self.db.execute("SELECT * FROM users WHERE id = ?", (recipient,)).fetchone()
         if status == "details":
             send(

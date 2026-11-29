@@ -5,6 +5,7 @@ from contextlib import closing
 from pathlib import Path
 from unittest.mock import Mock
 
+from pluribus.admin_data import activity_filters, activity_page, log_activity, save_welcome, welcome_settings
 from pluribus.bot import Bot
 from pluribus.storage import last_update, open_database
 from pluribus.telegram import TelegramError, flush_outbox
@@ -67,11 +68,54 @@ class BotTest(unittest.TestCase):
         self.assertEqual(payload["parse_mode"], "HTML")
         matrix = payload["text"].split("<pre>")[1].split("</pre>")[0]
         self.assertEqual([line.split() for line in matrix.splitlines()], [
-            ["Взять", "Отдать", "Породить"],
+            ["Взять", "Отдать", "Создать"],
             ["Ресурс", "A1", "A2", "A3"],
             ["Информация", "B1", "B2", "B3"],
             ["Состояние", "C1", "C2", "C3"],
         ])
+
+    def test_saved_welcome_sends_photo_first_and_preserves_it_on_text_edit(self):
+        with self.db:
+            save_welcome(self.db, "Привет!", "photo-file")
+            save_welcome(self.db, "Привет <друг>", None)
+        self.update(message(2, "/start"))
+        photo, welcome = self.outbox(2)
+        self.assertEqual(photo, ("sendPhoto", {"chat_id": 2, "photo": "photo-file"}))
+        self.assertIn("Привет &lt;друг&gt;", welcome[1]["text"])
+        self.assertIn("Матрица намерений", welcome[1]["text"])
+        with self.db:
+            self.bot.menu(1, welcome={"text": "Черновик", "photo": ""})
+            self.assertEqual(welcome_settings(self.db), {"text": "Привет <друг>", "photo": "photo-file"})
+            save_welcome(self.db, "Привет!", "")
+        self.update(message(3, "/start"))
+        self.assertEqual([method for method, _ in self.outbox(3)], ["sendMessage"])
+
+    def test_activity_filters_counts_and_pagination(self):
+        self.connect(2)
+        self.connect(3)
+        self.create_ping(text="Текст пинга")
+        self.click(2, "Посмотреть")
+        self.click(2, "Принять")
+        self.click(3, "Отказаться")
+        page = activity_page(self.db, activity_filters("cell=B1"))
+        self.assertEqual([event["action"] for event in page["events"]], ["declined", "accepted", "viewed", "sent"])
+        self.assertEqual(page["cells"], [{"cell": "B1", "count": 1}])
+        self.assertEqual(page["authors"][0]["id"], 1)
+        self.assertEqual(page["events"][0]["author_name"], "Участник 1")
+        self.assertEqual(page["events"][0]["kind"], "text")
+        self.assertNotIn("Текст пинга", json.dumps(page, ensure_ascii=False))
+        selected = activity_page(self.db, activity_filters("user=%40user2&cell=B1"))
+        self.assertEqual([event["action"] for event in selected["events"]], ["accepted", "viewed"])
+        self.assertEqual(selected["cells"], [])
+        self.assertEqual(activity_page(self.db, activity_filters("start=9999999999999"))["events"], [])
+        with self.db:
+            for _ in range(55):
+                log_activity(self.db, 2, "start")
+        newest = activity_page(self.db, activity_filters(""))
+        tail = activity_page(self.db, activity_filters(f"before={newest['next']}"))
+        self.assertEqual(len(newest["events"]), 50)
+        self.assertEqual(len(tail["events"]), 13)
+        self.assertLess(tail["events"][0]["id"], newest["events"][-1]["id"])
 
     def create_ping(self, recipient=None, cell="B1 Взять", **content):
         self.update(message(1, "/ping"))
@@ -161,11 +205,11 @@ class BotTest(unittest.TestCase):
     def test_video_keeps_full_caption(self):
         self.connect(2)
         caption = "x" * 1024
-        self.create_ping(recipient=2, cell="C3 Породить", video={"file_id": "video-file"}, caption=caption)
+        self.create_ping(recipient=2, cell="C3 Создать", video={"file_id": "video-file"}, caption=caption)
         self.assertEqual(self.outbox(2)[-1][0], "sendMessage")
         self.click(2, "Посмотреть")
         heading, video = self.outbox(2)[-2:]
-        self.assertIn("C3 · Породить состояние", heading[1]["text"])
+        self.assertIn("C3 · Создать состояние", heading[1]["text"])
         self.assertEqual(video[0], "sendVideo")
         self.assertEqual(video[1]["video"], "video-file")
         self.assertEqual(video[1]["caption"], caption)

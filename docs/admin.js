@@ -15,11 +15,12 @@ function feedback(message, isError = false) {
   panel.hidden = !message;
 }
 
-async function api(path, method = "GET") {
+async function api(path, method = "GET", body) {
   let response;
   try {
     response = await fetch((session?.endpoint || location.origin) + path, {
       method,
+      body,
       headers: session ? {Authorization: "Bearer " + session.key} : {},
       redirect: "error",
       credentials: session ? "omit" : "same-origin",
@@ -65,6 +66,7 @@ async function refresh() {
   }
   setup.hidden = true;
   dashboard.hidden = false;
+  if (!session) document.dispatchEvent(new Event("pluribus:admin-open"));
 }
 
 async function act(button, operation) {
@@ -169,6 +171,7 @@ get("connect").addEventListener("click", () => act(get("connect"), async () => {
 get("logout").addEventListener("click", () => act(get("logout"), async () => {
   if (!session) await api("/admin/logout", "POST");
   session = undefined;
+  document.dispatchEvent(new Event("pluribus:admin-close"));
   dashboard.hidden = true;
   setup.hidden = false;
   (login.hidden ? get("telegram-login") : get("key")).focus();

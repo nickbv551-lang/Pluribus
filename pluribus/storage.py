@@ -56,6 +56,22 @@ CREATE TABLE IF NOT EXISTS deliveries (
     PRIMARY KEY (ping_id, recipient)
 );
 
+CREATE TABLE IF NOT EXISTS activity_log (
+    id INTEGER PRIMARY KEY,
+    happened_at INTEGER NOT NULL,
+    actor INTEGER NOT NULL REFERENCES users(id),
+    action TEXT NOT NULL,
+    ping_id INTEGER REFERENCES pings(id)
+);
+CREATE INDEX IF NOT EXISTS activity_by_actor ON activity_log (actor, id);
+CREATE INDEX IF NOT EXISTS activity_by_time ON activity_log (happened_at);
+
+CREATE TABLE IF NOT EXISTS bot_welcome (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    text TEXT NOT NULL,
+    photo TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS delivery_previews (
     ping_id INTEGER NOT NULL,
     recipient INTEGER NOT NULL,

@@ -33,8 +33,8 @@ h2 { margin: 0; font-size: 1rem; }
 #login-code { font-variant-numeric: tabular-nums; letter-spacing: .12em; }
 form { display: grid; gap: .65rem; }
 label { font-size: .925rem; font-weight: 680; }
-input, button { font: inherit; border-radius: .55rem; }
-input { width: 100%; padding: .75rem; border: 1px solid #a7bbac; color: inherit; margin-bottom: .5rem; }
+input, button, textarea, select { font: inherit; border-radius: .55rem; }
+input, textarea, select { width: 100%; padding: .75rem; border: 1px solid #a7bbac; color: inherit; margin-bottom: .5rem; }
 button { cursor: pointer; padding: .65rem .9rem; font-weight: 650; border: 1px solid var(--action); color: #fff; background: var(--action); }
 button.secondary { background: #fff; color: var(--action); border-color: #a7bbac; }
 button:disabled { cursor: progress; opacity: .6; }
@@ -53,6 +53,26 @@ a { color: var(--action); }
 .responses dl { margin: .8rem 0 0; }
 .responses dl div { display: flex; justify-content: space-between; padding: .65rem 0; border-top: 1px solid var(--line); }
 .responses dd { margin: 0; font-weight: 700; }
+.admin-section { margin-top: .75rem; }
+.admin-section h2 { margin-bottom: 1rem; font-size: 1.2rem; }
+.admin-section h3 { margin: 1.15rem 0 .65rem; font-size: 1rem; }
+.admin-section textarea { resize: vertical; }
+.admin-section .check { display: flex; align-items: center; gap: .55rem; }
+.check input { width: auto; margin: 0; }
+.tool-message { margin: .35rem 0; color: var(--action); }
+.tool-message[data-state="error"] { color: #7b2a2a; }
+.filter-fields, .cell-totals { display: grid; gap: .65rem; }
+.filter-fields { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.filter-fields input, .filter-fields select { display: block; margin: .3rem 0; font-weight: 400; }
+.cell-totals { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.cell-totals div { display: flex; justify-content: space-between; gap: .5rem; padding: .6rem; background: #f1f6ee; border-radius: .45rem; }
+.author-totals { padding-left: 1.4rem; }
+.journal-scroll { overflow-x: auto; }
+.journal { border-collapse: collapse; width: 100%; text-align: left; }
+.journal :is(th, td) { padding: .55rem .6rem; border-bottom: 1px solid var(--line); vertical-align: top; }
+.journal :is(th, td):first-child { white-space: nowrap; }
+.journal-more { margin-top: .8rem; }
 @media (max-width: 39rem) {
   .metrics { grid-template-columns: repeat(2, 1fr); }
+  .filter-fields, .cell-totals { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }

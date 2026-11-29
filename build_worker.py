@@ -9,6 +9,7 @@ MODULES = (
     "worker/cloudflare_app.py",
     "worker/admin_auth.py",
     "pluribus/__init__.py",
+    "pluribus/admin_data.py",
     "pluribus/bot.py",
     "pluribus/storage.py",
 )
