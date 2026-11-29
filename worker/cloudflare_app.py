@@ -343,7 +343,7 @@ class PluribusStore(DurableObject):
 
     def welcome_video(self):
         row = self.db.execute("SELECT value FROM settings WHERE name = 'welcome_video'").fetchone()
-        return row["value"] if row else ""
+        return json.loads(row["value"]) if row and row["value"].startswith("{") else None
 
     def transaction(self, operation):
         callback = create_proxy(operation)

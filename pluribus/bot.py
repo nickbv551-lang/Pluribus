@@ -86,7 +86,7 @@ def welcome_messages(owner, welcome):
 
 
 class Bot:
-    def __init__(self, db, username, *, welcome_video=""):
+    def __init__(self, db, username, *, welcome_video=None):
         self.db = db
         self.username = username
         self.welcome_video = welcome_video
@@ -143,7 +143,7 @@ class Bot:
         ).fetchone()
         log_activity(self.db, owner, "start")
         if show_video:
-            queue(self.db, "sendVideo", chat_id=owner, video=self.welcome_video, supports_streaming=True)
+            queue(self.db, "sendVideo", chat_id=owner, supports_streaming=True, **self.welcome_video)
         invited = payload.startswith("join_")
         if show_video or not invited:
             self.menu(owner)

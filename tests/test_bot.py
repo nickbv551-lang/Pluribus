@@ -11,6 +11,9 @@ from pluribus.storage import last_update, open_database
 from pluribus.telegram import TelegramError, flush_outbox
 
 
+INTRO_VIDEO = {"video": "intro-file", "width": 720, "height": 1280, "duration": 135}
+
+
 def message(user, text=None, **fields):
     telegram_user = {"id": user, "first_name": f"Участник {user}", "username": f"user{user}"}
     body = {"chat": {"id": user, "type": "private"}, "from": telegram_user, **fields}
@@ -75,24 +78,24 @@ class BotTest(unittest.TestCase):
         ])
 
     def test_welcome_video_is_sent_before_the_greeting_once(self):
-        self.bot = Bot(self.db, "PluribusTestBot", welcome_video="intro-file")
+        self.bot = Bot(self.db, "PluribusTestBot", welcome_video=INTRO_VIDEO)
         update = self.update(message(2, "/start"))
         self.bot.process_update(update)
-        self.bot = Bot(self.db, "PluribusTestBot", welcome_video="intro-file")
+        self.bot = Bot(self.db, "PluribusTestBot", welcome_video=INTRO_VIDEO)
         self.update(message(2, "/start"))
         video, greeting, second_greeting = self.outbox(2)
-        self.assertEqual(video, ("sendVideo", {"chat_id": 2, "video": "intro-file", "supports_streaming": True}))
+        self.assertEqual(video, ("sendVideo", {"chat_id": 2, "supports_streaming": True, **INTRO_VIDEO}))
         self.assertEqual(greeting, second_greeting)
         self.assertIn("Матрица намерений", greeting[1]["text"])
 
     def test_existing_start_is_kept_when_video_is_configured(self):
         self.update(message(2, "/start"))
-        self.bot = Bot(self.db, "PluribusTestBot", welcome_video="intro-file")
+        self.bot = Bot(self.db, "PluribusTestBot", welcome_video=INTRO_VIDEO)
         self.update(message(2, "/start"))
         self.assertEqual([method for method, _ in self.outbox(2)], ["sendMessage", "sendMessage"])
 
     def test_invited_new_member_gets_video_greeting_and_invitation(self):
-        self.bot = Bot(self.db, "PluribusTestBot", welcome_video="intro-file")
+        self.bot = Bot(self.db, "PluribusTestBot", welcome_video=INTRO_VIDEO)
         self.connect(2)
         video, greeting, invitation, joined = self.outbox(2)
         self.assertEqual(video[0], "sendVideo")
