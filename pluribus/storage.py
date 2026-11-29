@@ -29,6 +29,30 @@ CREATE TABLE IF NOT EXISTS contacts (
     CHECK (user_id <> peer_id)
 );
 
+CREATE TABLE IF NOT EXISTS close_contacts (
+    user_id INTEGER NOT NULL,
+    peer_id INTEGER NOT NULL,
+    PRIMARY KEY (user_id, peer_id),
+    FOREIGN KEY (user_id, peer_id) REFERENCES contacts(user_id, peer_id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS group_invites (
+    owner INTEGER PRIMARY KEY REFERENCES users(id),
+    token TEXT NOT NULL UNIQUE
+);
+
+CREATE TABLE IF NOT EXISTS network_requests (
+    id INTEGER PRIMARY KEY,
+    owner INTEGER NOT NULL REFERENCES users(id),
+    applicant INTEGER NOT NULL REFERENCES users(id),
+    token TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('pending', 'skipped', 'joined')),
+    UNIQUE (token, applicant),
+    CHECK (owner <> applicant)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS pending_network_request ON network_requests(owner, applicant)
+    WHERE status = 'pending';
+
 CREATE TABLE IF NOT EXISTS drafts (
     owner INTEGER PRIMARY KEY REFERENCES users(id),
     token TEXT NOT NULL,

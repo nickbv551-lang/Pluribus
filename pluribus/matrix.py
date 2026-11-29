@@ -21,6 +21,10 @@ def label(person):
     return f'{person["name"]}{suffix}'
 
 
+def marked_label(person, is_close):
+    return ("⭐ " if is_close else "") + label(person)
+
+
 def chat_button(person):
     url = (
         f'https://t.me/{person["username"]}'

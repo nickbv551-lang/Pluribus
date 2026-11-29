@@ -14,6 +14,7 @@ MODULES = (
     "pluribus/active.py",
     "pluribus/guide.py",
     "pluribus/matrix.py",
+    "pluribus/network.py",
     "pluribus/storage.py",
 )
 

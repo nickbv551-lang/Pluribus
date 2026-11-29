@@ -58,7 +58,7 @@ class BotTest(unittest.TestCase):
 
     def connect(self, recipient):
         self.update(message(1, "/network"))
-        self.click(1, "Создать ссылку-приглашение")
+        self.click(1, "Пригласить одного")
         _, invitation = self.outbox(1)[-1]
         payload = invitation["text"].split("?start=")[1]
         self.update(message(recipient, f"/start {payload}"))
@@ -262,6 +262,106 @@ class BotTest(unittest.TestCase):
         self.click(1, "Участник 2 (@user2)")
         self.click(2, "Посмотреть")
         self.assertIn("настроиться", self.outbox(2)[-1][1]["text"])
+
+    def group_invite(self):
+        self.update(message(1, "/network"))
+        self.click(1, "Пригласить нескольких")
+        invitation = self.outbox(1)[-1][1]
+        return invitation["text"].split("?start=")[1]
+
+    def test_group_invite_approval_revocation_and_replayed_buttons(self):
+        invite = self.group_invite()
+        self.assertEqual(invite, self.group_invite())
+        revoke = next(k["callback_data"] for k in self.keys(1) if k["text"] == "Закрыть ссылку")
+        for user in (2, 3, 4):
+            self.update(message(user, f"/start {invite}"))
+        self.click(2, "Попроситься в сеть")
+        approve = self.keys(1)[0]["callback_data"]
+        before = len(self.outbox(1))
+        self.update(callback(2, "net:ask:" + invite[6:]))
+        self.assertEqual(len(self.outbox(1)), before)
+        self.click(3, "Попроситься в сеть")
+        self.update(callback(3, approve))
+        self.update(callback(2, revoke))
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM contacts").fetchone()[0], 0)
+        self.update(callback(1, revoke))
+        self.click(4, "Попроситься в сеть")
+        self.assertIn("закрыта", self.outbox(4)[-1][1]["text"])
+        self.assertNotEqual(invite, self.group_invite())
+        self.update(callback(1, revoke))
+        self.update(message(1, "/network"))
+        self.click(1, "Заявки")
+        self.click(1, "Участник 3 (@user3)")
+        before = len(self.outbox(3))
+        self.click(1, "Пропустить")
+        self.assertEqual(len(self.outbox(3)), before)
+        self.update(callback(1, approve))
+        self.assertIn("в вашей сети", self.outbox(2)[-1][1]["text"])
+        before = len(self.outbox(2))
+        self.update(callback(1, approve))
+        self.assertEqual(len(self.outbox(2)), before)
+        contacts = self.db.execute("SELECT * FROM contacts ORDER BY user_id").fetchall()
+        self.assertEqual([tuple(row) for row in contacts], [(1, 2), (2, 1)])
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM group_invites").fetchone()[0], 1)
+
+    def test_single_invitation_resolves_pending_group_request(self):
+        invite = self.group_invite()
+        self.update(message(2, f"/start {invite}"))
+        self.click(2, "Попроситься в сеть")
+        approve = self.keys(1)[0]["callback_data"]
+        self.connect(2)
+        before = len(self.outbox(2))
+        self.update(callback(1, approve))
+        self.assertEqual(len(self.outbox(2)), before)
+        self.update(message(2, f"/start {invite}"))
+        self.assertIn("уже в твоей сети", self.outbox(2)[-1][1]["text"])
+
+    def test_private_stars_combine_with_intention_filter(self):
+        self.connect(2)
+        self.connect(3)
+        self.update(message(1, "/network"))
+        self.click(1, "Близкие")
+        before = len(self.outbox(2))
+        self.click(1, "Участник 2 (@user2)")
+        self.assertIn("⭐ Участник 2 (@user2)", [k["text"] for k in self.keys(1)])
+        self.assertEqual(len(self.outbox(2)), before)
+        self.update(message(2, "/network"))
+        self.click(2, "Близкие")
+        self.assertEqual(self.keys(2)[0]["text"], "Участник 1 (@user1)")
+        self.publish_active(2, "B2 Отдать", text="Из близкого круга")
+        self.publish_active(3, "B2 Отдать", text="Из всей сети")
+        self.publish_active(2, "A3 Создать", text="Другая ячейка")
+        self.publish_active(1, "B1 Взять", text="Послушаю")
+        self.update(message(1, "/browse"))
+        self.assertIn("Инф ↑ · 2", [k["text"] for k in self.keys(1)])
+        self.click(1, "Только близкие")
+        self.assertIn("Инф ↑ · 1", [k["text"] for k in self.keys(1)])
+        self.assertIn("Рес ✦ · 1", [k["text"] for k in self.keys(1)])
+        self.click(1, "Подходят мне")
+        self.assertIn("Рес ✦ · 0", [k["text"] for k in self.keys(1)])
+        self.click(1, "Инф ↑ · 1")
+        self.assertEqual(len(self.keys(1)), 2)
+        self.click(1, "Посмотреть · ⭐ Участник 2 (@user2) · №1")
+        self.assertIn("от ⭐ Участник 2", self.outbox(1)[-1][1]["text"])
+        self.update(message(1, "/network"))
+        self.click(1, "Близкие")
+        self.click(1, "⭐ Участник 2 (@user2)")
+        self.update(callback(1, "browse:fit_close"))
+        self.assertIn("Инф ↑ · 0", [k["text"] for k in self.keys(1)])
+        self.click(1, "✓ Только близкие")
+        self.assertIn("Инф ↑ · 2", [k["text"] for k in self.keys(1)])
+
+    def test_star_on_delivered_ping_is_recipient_specific(self):
+        self.connect(2)
+        self.connect(3)
+        self.update(callback(2, "net:star:1:0"))
+        self.update(callback(3, "net:star:2:0"))
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM close_contacts").fetchone()[0], 1)
+        self.create_ping(text="История")
+        self.assertIn("от ⭐ Участник 1", self.outbox(2)[-1][1]["text"])
+        self.assertNotIn("⭐", self.outbox(3)[-1][1]["text"])
+        self.click(2, "Посмотреть")
+        self.assertIn("от ⭐ Участник 1", self.outbox(2)[-1][1]["text"])
 
     def publish_active(self, author, cell, hours="3 часа · по умолчанию", **content):
         self.update(message(author, "/ping"))

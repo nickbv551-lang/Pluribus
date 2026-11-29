@@ -1,11 +1,11 @@
 import secrets
-import time
 from html import escape
 
 from .admin_data import log_activity, welcome_settings
 from .active import ActivePings, duration_buttons
 from .guide import show_guide
-from .matrix import ACTIONS, CELLS, MATRIX, MATRIX_LABELS, button, chat_button, label
+from .matrix import ACTIONS, CELLS, MATRIX, MATRIX_LABELS, button, chat_button, label, marked_label
+from .network import Network
 from .storage import last_update, message_payload, queue, remember_update, send
 
 
@@ -15,7 +15,6 @@ RESPONSES = {
     "details": "details",
 }
 CONTACT_PAGE_SIZE = 6
-INVITATION_TTL = 7 * 24 * 3600
 
 COMMANDS = [
     {"command": "start", "description": "Открыть меню Pluribus"},
@@ -35,8 +34,8 @@ def response_buttons(ping_id, preview=False):
     ]]
 
 
-def ping_heading(ping_id, sender, cell):
-    return f"Пинг №{ping_id} от {label(sender)}\n{cell} · {CELLS[cell]}"
+def ping_heading(ping_id, sender, cell, is_close):
+    return f"Пинг №{ping_id} от {marked_label(sender, is_close)}\n{cell} · {CELLS[cell]}"
 
 
 def fits(text, limit):
@@ -70,6 +69,7 @@ class Bot:
         self.db = db
         self.username = username
         self.active = ActivePings(db)
+        self.network = Network(db, username)
         self.welcome_video = welcome_video
 
     def process_update(self, update):
@@ -108,7 +108,7 @@ class Bot:
         elif command == "/ping":
             self.start_ping(owner)
         elif command == "/network":
-            self.network(owner)
+            self.network.menu(owner)
         elif command == "/browse":
             self.active.matrix(owner, "all")
         elif command == "/mine":
@@ -131,22 +131,26 @@ class Bot:
         log_activity(self.db, owner, "start")
         if show_video:
             queue(self.db, "sendVideo", chat_id=owner, supports_streaming=True, **self.welcome_video)
-        invited = payload.startswith("join_")
+        invited = payload.startswith(("join_", "group_"))
         if show_video or not invited:
             self.menu(owner)
-        if invited:
-            self.offer_invitation(owner, payload[5:])
+        if payload.startswith("join_"):
+            self.network.offer_invitation(owner, payload[5:])
+        elif payload.startswith("group_"):
+            self.network.group_offer(owner, payload[6:])
 
     def callback(self, owner, data):
         action, _, arguments = data.partition(":")
         if action == "new":
             self.start_ping(owner)
         elif action == "network":
-            self.network(owner)
+            self.network.menu(owner)
         elif action == "invite":
-            self.create_invitation(owner)
+            self.network.create_invitation(owner)
         elif action == "join":
-            self.accept_invitation(owner, arguments)
+            self.network.accept_invitation(owner, arguments)
+        elif action == "net":
+            self.network.navigate(owner, arguments)
         elif action == "menu":
             self.menu(owner)
         elif action == "help":
@@ -170,73 +174,14 @@ class Bot:
     def contacts(self, owner, peer=None):
         return self.db.execute(
             """
-            SELECT users.* FROM contacts JOIN users ON users.id = contacts.peer_id
+            SELECT users.*, EXISTS (
+                SELECT 1 FROM close_contacts f WHERE f.user_id = contacts.peer_id AND f.peer_id = contacts.user_id
+            ) AS marked_sender FROM contacts JOIN users ON users.id = contacts.peer_id
             WHERE user_id = ? AND (? IS NULL OR peer_id = ?)
             ORDER BY users.name COLLATE NOCASE, users.id
             """,
             (owner, peer, peer),
         ).fetchall()
-
-    def network(self, owner):
-        total = self.db.execute(
-            "SELECT COUNT(*) AS total FROM contacts WHERE user_id = ?", (owner,),
-        ).fetchone()["total"]
-        send(
-            self.db, owner,
-            f"Участников в вашей сети: {total}. Приглашение можно использовать один раз.",
-            [[button("Создать ссылку-приглашение", "invite")]],
-        )
-
-    def create_invitation(self, owner):
-        token = secrets.token_urlsafe(16)
-        now = int(time.time())
-        self.db.execute("DELETE FROM invitations WHERE expires_at <= ?", (now,))
-        self.db.execute("INSERT INTO invitations VALUES (?, ?, ?)", (token, owner, now + INVITATION_TTL))
-        url = f"https://t.me/{self.username}?start=join_{token}"
-        send(self.db, owner, f"Отправьте эту ссылку знакомому. Она действует 7 дней.\n\n{url}")
-
-    def invitation(self, token):
-        return self.db.execute(
-            """
-            SELECT users.* FROM invitations JOIN users ON users.id = invitations.owner
-            WHERE token = ? AND expires_at > ?
-            """,
-            (token, int(time.time())),
-        ).fetchone()
-
-    def offer_invitation(self, owner, token):
-        inviter = self.invitation(token)
-        if not inviter:
-            send(self.db, owner, "Приглашение уже использовано или истекло. Попросите новую ссылку.")
-        elif inviter["id"] == owner:
-            send(self.db, owner, "Это ваше приглашение. Отправьте ссылку знакомому.")
-        else:
-            send(
-                self.db, owner,
-                f'{label(inviter)} приглашает вас в свою сеть. После добавления вы сможете '
-                "отправлять друг другу пинги.",
-                [[button("Добавить в сеть", f"join:{token}")]],
-            )
-
-    def accept_invitation(self, owner, token):
-        inviter = self.invitation(token)
-        if not inviter or inviter["id"] == owner:
-            self.offer_invitation(owner, token)
-            return
-        peer = inviter["id"]
-        self.db.execute("DELETE FROM invitations WHERE token = ?", (token,))
-        added = self.db.execute(
-            "INSERT OR IGNORE INTO contacts VALUES (?, ?), (?, ?) RETURNING user_id",
-            (owner, peer, peer, owner),
-        ).fetchall()
-        send(
-            self.db, owner, f'{label(inviter)} в вашей сети.',
-            [[button("Создать пинг", "new")]],
-        )
-        if added:
-            log_activity(self.db, owner, "joined")
-            person = self.db.execute("SELECT * FROM users WHERE id = ?", (owner,)).fetchone()
-            send(self.db, peer, f'{label(person)} добавился в вашу сеть.')
 
     def clear_drafts(self, owner):
         self.db.execute("DELETE FROM drafts WHERE owner = ?", (owner,))
@@ -362,7 +307,6 @@ class Bot:
         ).fetchone()["id"]
         log_activity(self.db, owner, "sent", ping_id)
         sender = self.db.execute("SELECT * FROM users WHERE id = ?", (owner,)).fetchone()
-        heading = ping_heading(ping_id, sender, draft["cell"])
         buttons = response_buttons(ping_id, preview=True)
         for peer in recipients:
             recipient = peer["id"]
@@ -372,7 +316,7 @@ class Bot:
             self.db.execute(
                 "INSERT INTO delivery_previews (ping_id, recipient) VALUES (?, ?)", (ping_id, recipient),
             )
-            send(self.db, recipient, heading, buttons)
+            send(self.db, recipient, ping_heading(ping_id, sender, draft["cell"], peer["marked_sender"]), buttons)
         self.db.execute("DELETE FROM drafts WHERE owner = ?", (owner,))
         send(self.db, owner, f"Пинг №{ping_id} поставлен в очередь. Получателей: {len(recipients)}.")
 
@@ -399,7 +343,9 @@ class Bot:
         sender = self.db.execute(
             """
             SELECT users.*, pings.cell, pings.kind, pings.content, pings.caption,
-                   deliveries.status, delivery_previews.viewed
+                   deliveries.status, delivery_previews.viewed, EXISTS (
+                       SELECT 1 FROM close_contacts f WHERE f.user_id = deliveries.recipient AND f.peer_id = pings.owner
+                   ) AS marked_sender
             FROM deliveries
             JOIN pings ON pings.id = deliveries.ping_id
             JOIN users ON users.id = pings.owner
@@ -420,7 +366,7 @@ class Bot:
                     "UPDATE delivery_previews SET viewed = 1 WHERE ping_id = ? AND recipient = ?",
                     (ping_id, recipient),
                 )
-                heading = ping_heading(ping_id, sender, sender["cell"])
+                heading = ping_heading(ping_id, sender, sender["cell"], sender["marked_sender"])
                 buttons = response_buttons(ping_id)
                 if active:
                     buttons[0][0] = button("Откликнуться", f"accept:{ping_id}")

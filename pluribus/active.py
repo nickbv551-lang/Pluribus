@@ -1,12 +1,12 @@
 import time
 
 from .admin_data import log_activity
-from .matrix import CELLS, button, label
+from .matrix import CELLS, button, marked_label
 from .storage import send
 
 
 DURATIONS = {"3": "3 часа", "1": "1 час", "24": "Сутки", "0": "Пока не закрою"}
-MODES = {"all", "fit"}
+MODES = {"all", "fit", "all_close", "fit_close"}
 PAGE_SIZE = 6
 LIVE = "a.closed = 0 AND (a.expires_at = 0 OR a.expires_at > ?)"
 OWN = f"FROM pings p JOIN active_pings a ON a.ping_id = p.id WHERE p.owner = ? AND {LIVE}"
@@ -15,6 +15,7 @@ NETWORK = f"""
     JOIN pings p ON p.owner = c.peer_id
     JOIN active_pings a ON a.ping_id = p.id
     JOIN users u ON u.id = p.owner
+    LEFT JOIN close_contacts f ON f.user_id = c.user_id AND f.peer_id = c.peer_id
     LEFT JOIN deliveries d ON d.ping_id = p.id AND d.recipient = c.user_id
     WHERE c.user_id = ? AND {LIVE}
 """
@@ -94,7 +95,9 @@ class ActivePings:
     def search(self, viewer, mode, now):
         query = NETWORK + " AND COALESCE(d.status, 'pending') = 'pending'"
         args = [viewer, now]
-        if mode == "fit":
+        if mode.endswith("_close"):
+            query += " AND f.peer_id IS NOT NULL"
+        if mode.startswith("fit"):
             own = self.own_cells(viewer, now)
             opposite = {"1": "2", "2": "1", "3": "3"}
             cells = [cell[0] + opposite[cell[1]] for cell in own]
@@ -119,14 +122,22 @@ class ActivePings:
                 mark = "● " if cell in own else ""
                 row.append(button(f"{mark}{short} {symbol} · {counts.get(cell, 0)}", f"results:{mode}:{cell}:0"))
             rows.append(row)
-        rows.append([button(("✓ " if mode == key else "") + title, f"browse:{key}")
+        base = mode.removesuffix("_close")
+        close_only = mode.endswith("_close")
+        suffix = "_close" if close_only else ""
+        rows.append([button(("✓ " if base == key else "") + title, f"browse:{key}{suffix}")
                      for key, title in (("all", "Все"), ("fit", "Подходят мне"))])
+        toggle = base if close_only else base + "_close"
+        rows.append([button(("✓ " if close_only else "") + "Только близкие", f"browse:{toggle}")])
         rows.extend([[button("Мои пинги", "mine"), button("Создать пинг", "new")],
                      [button("Моя сеть", "network"), button("Как это работает", "help")]])
         body = ("Пинги моей сети\n\n↓ взять · ↑ отдать · ✦ создать вместе\n"
                 "● — твоё намерение. Число — сколько пингов знакомых можно посмотреть. Нажми на ячейку.")
-        if mode == "fit" and not own:
+        if base == "fit" and not own:
             body += "\n\nОставь активный пинг, чтобы увидеть, кому сейчас подходит твоё намерение."
+        elif close_only and not counts:
+            body += "\n\nПо этому фильтру пингов пока нет. Отметить знакомых можно в разделе «Близкие»."
+            rows.append([button("Близкие", "net:people")])
         elif not counts:
             body += "\n\nПока здесь пусто. Можно оставить свой пинг или пригласить знакомого через «Моя сеть»."
         send(self.db, viewer, body, rows)
@@ -138,9 +149,9 @@ class ActivePings:
         if cursor:
             query += " AND p.id < ?"
             args.append(cursor)
-        found = self.db.execute("SELECT p.id, u.name, u.username " + query + " ORDER BY p.id DESC LIMIT ?",
+        found = self.db.execute("SELECT p.id, u.name, u.username, f.peer_id IS NOT NULL AS starred " + query + " ORDER BY p.id DESC LIMIT ?",
                                 (*args, PAGE_SIZE + 1)).fetchall()
-        rows = [[button(f'Посмотреть · {label(row)} · №{row["id"]}', f'view:{row["id"]}')]
+        rows = [[button(f'Посмотреть · {marked_label(row, row["starred"])} · №{row["id"]}', f'view:{row["id"]}')]
                 for row in found[:PAGE_SIZE]]
         if len(found) > PAGE_SIZE:
             rows.append([button("Ещё пинги", f'results:{mode}:{cell}:{found[PAGE_SIZE - 1]["id"]}')])
