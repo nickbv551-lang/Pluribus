@@ -57,12 +57,10 @@ class BotTest(unittest.TestCase):
         self.fail(f"Button missing: {text}")
 
     def connect(self, recipient):
-        self.update(message(1, "/network"))
-        self.click(1, "Пригласить одного")
-        _, invitation = self.outbox(1)[-1]
-        payload = invitation["text"].split("?start=")[1]
+        payload = self.group_invite()
         self.update(message(recipient, f"/start {payload}"))
-        self.click(recipient, "Добавить в сеть")
+        self.click(recipient, "Попроситься в круг")
+        self.click(1, "Добавить")
         return payload
 
     def test_greeting_shows_three_by_three_matrix(self):
@@ -98,11 +96,11 @@ class BotTest(unittest.TestCase):
     def test_invited_new_member_gets_video_greeting_and_invitation(self):
         self.bot = Bot(self.db, "PluribusTestBot", welcome_video=INTRO_VIDEO)
         self.connect(2)
-        video, greeting, invitation, joined = self.outbox(2)
+        video, greeting, invitation, submitted, joined = self.outbox(2)
         self.assertEqual(video[0], "sendVideo")
         self.assertIn("Матрица намерений", greeting[1]["text"])
-        self.assertIn("приглашает вас", invitation[1]["text"])
-        self.assertIn("в вашей сети", joined[1]["text"])
+        self.assertIn("приглашает тебя", invitation[1]["text"])
+        self.assertIn("в вашем круге", joined[1]["text"])
 
     def test_returning_user_gets_video_then_greeting_then_group_invitation(self):
         self.bot = Bot(self.db, "TestBot", welcome_video=INTRO_VIDEO)
@@ -112,7 +110,7 @@ class BotTest(unittest.TestCase):
         video, greeting, invitation = self.outbox(2)[-3:]
         self.assertEqual(video[0], "sendVideo")
         self.assertIn("Матрица намерений", greeting[1]["text"])
-        self.assertEqual(invitation[1]["reply_markup"]["inline_keyboard"][0][0]["text"], "Попроситься в сеть")
+        self.assertEqual(invitation[1]["reply_markup"]["inline_keyboard"][0][0]["text"], "Попроситься в круг")
 
     def test_saved_welcome_sends_photo_first_and_preserves_it_on_text_edit(self):
         with self.db:
@@ -169,7 +167,7 @@ class BotTest(unittest.TestCase):
         if recipient:
             return self.click(1, f"Участник {recipient} (@user{recipient})")
         count = self.db.execute("SELECT COUNT(*) FROM contacts WHERE user_id = 1").fetchone()[0]
-        return self.click(1, f"Отправить в мою сеть ({count})")
+        return self.click(1, f"Отправить в мой круг ({count})")
 
     def test_text_ping_is_hidden_until_opened_by_recipient(self):
         self.connect(2)
@@ -259,16 +257,14 @@ class BotTest(unittest.TestCase):
         self.update(callback(2, "view:1"))
         self.assertEqual(sum(method == "sendVideo" for method, _ in self.outbox(2)), 1)
 
-    def test_invitation_is_one_time_and_draft_survives_connecting(self):
+    def test_draft_survives_connecting(self):
         self.update(message(1, "/ping"))
         self.click(1, "C2 Отдать")
         self.update(message(1, "Помогу настроиться на выступление"))
         self.click(1, "Отправить сейчас")
         audience = self.outbox(1)[-1][1]
         refresh = audience["reply_markup"]["inline_keyboard"][1][0]["callback_data"]
-        invitation = self.connect(2)
-        self.update(message(3, f"/start {invitation}"))
-        self.assertIn("уже использовано", self.outbox(3)[-1][1]["text"])
+        self.connect(2)
         self.update(callback(1, refresh))
         self.click(1, "Участник 2 (@user2)")
         self.click(2, "Посмотреть")
@@ -276,7 +272,7 @@ class BotTest(unittest.TestCase):
 
     def group_invite(self):
         self.update(message(1, "/network"))
-        self.click(1, "Пригласить нескольких")
+        self.click(1, "Пригласить")
         invitation = self.outbox(1)[-1][1]
         return invitation["text"].split("?start=")[1]
 
@@ -286,28 +282,28 @@ class BotTest(unittest.TestCase):
         revoke = next(k["callback_data"] for k in self.keys(1) if k["text"] == "Закрыть ссылку")
         for user in (2, 3, 4):
             self.update(message(user, f"/start {invite}"))
-        self.click(2, "Попроситься в сеть")
+        self.click(2, "Попроситься в круг")
         approve = self.keys(1)[0]["callback_data"]
         before = len(self.outbox(1))
         self.update(callback(2, "net:ask:" + invite[6:]))
         self.assertEqual(len(self.outbox(1)), before)
-        self.click(3, "Попроситься в сеть")
+        self.click(3, "Попроситься в круг")
         self.update(callback(3, approve))
         self.update(callback(2, revoke))
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM contacts").fetchone()[0], 0)
         self.update(callback(1, revoke))
-        self.click(4, "Попроситься в сеть")
+        self.click(4, "Попроситься в круг")
         self.assertIn("закрыта", self.outbox(4)[-1][1]["text"])
         self.assertNotEqual(invite, self.group_invite())
         self.update(callback(1, revoke))
         self.update(message(1, "/network"))
-        self.click(1, "Заявки")
+        self.click(1, "Заявки в мой круг")
         self.click(1, "Участник 3 (@user3)")
         before = len(self.outbox(3))
         self.click(1, "Пропустить")
         self.assertEqual(len(self.outbox(3)), before)
         self.update(callback(1, approve))
-        self.assertIn("в вашей сети", self.outbox(2)[-1][1]["text"])
+        self.assertIn("в вашем круге", self.outbox(2)[-1][1]["text"])
         before = len(self.outbox(2))
         self.update(callback(1, approve))
         self.assertEqual(len(self.outbox(2)), before)
@@ -315,37 +311,39 @@ class BotTest(unittest.TestCase):
         self.assertEqual([tuple(row) for row in contacts], [(1, 2), (2, 1)])
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM group_invites").fetchone()[0], 1)
 
-    def test_single_invitation_resolves_pending_group_request(self):
+    def test_duplicate_approval_of_group_request_is_harmless(self):
         invite = self.group_invite()
         self.update(message(2, f"/start {invite}"))
-        self.click(2, "Попроситься в сеть")
+        self.click(2, "Попроситься в круг")
         approve = self.keys(1)[0]["callback_data"]
-        self.connect(2)
+        self.update(callback(1, approve))
         before = len(self.outbox(2))
         self.update(callback(1, approve))
         self.assertEqual(len(self.outbox(2)), before)
         self.update(message(2, f"/start {invite}"))
-        self.assertIn("уже в твоей сети", self.outbox(2)[-1][1]["text"])
+        self.assertIn("уже в твоём круге", self.outbox(2)[-1][1]["text"])
 
     def test_private_stars_combine_with_intention_filter(self):
         self.connect(2)
         self.connect(3)
         self.update(message(1, "/network"))
         self.click(1, "Близкие")
+        self.click(1, "Выбрать близких")
         before = len(self.outbox(2))
         self.click(1, "Участник 2 (@user2)")
         self.assertIn("⭐ Участник 2 (@user2)", [k["text"] for k in self.keys(1)])
         self.assertEqual(len(self.outbox(2)), before)
         self.update(message(2, "/network"))
         self.click(2, "Близкие")
+        self.click(2, "Выбрать близких")
         self.assertEqual(self.keys(2)[0]["text"], "Участник 1 (@user1)")
         self.publish_active(2, "B2 Отдать", text="Из близкого круга")
-        self.publish_active(3, "B2 Отдать", text="Из всей сети")
+        self.publish_active(3, "B2 Отдать", text="Из всего круга")
         self.publish_active(2, "A3 Создать", text="Другая ячейка")
         self.publish_active(1, "B1 Взять", text="Послушаю")
         self.update(message(1, "/browse"))
         self.assertIn("Инф ↑ · 2", [k["text"] for k in self.keys(1)])
-        self.click(1, "Только близкие")
+        self.click(1, "Близкие")
         self.assertIn("Инф ↑ · 1", [k["text"] for k in self.keys(1)])
         self.assertIn("Рес ✦ · 1", [k["text"] for k in self.keys(1)])
         self.click(1, "Подходят мне")
@@ -356,10 +354,11 @@ class BotTest(unittest.TestCase):
         self.assertIn("от ⭐ Участник 2", self.outbox(1)[-1][1]["text"])
         self.update(message(1, "/network"))
         self.click(1, "Близкие")
+        self.click(1, "Выбрать близких")
         self.click(1, "⭐ Участник 2 (@user2)")
         self.update(callback(1, "browse:fit_close"))
         self.assertIn("Инф ↑ · 0", [k["text"] for k in self.keys(1)])
-        self.click(1, "✓ Только близкие")
+        self.click(1, "Мой круг")
         self.assertIn("Инф ↑ · 2", [k["text"] for k in self.keys(1)])
 
     def test_star_on_delivered_ping_is_recipient_specific(self):
@@ -374,12 +373,95 @@ class BotTest(unittest.TestCase):
         self.click(2, "Посмотреть")
         self.assertIn("от ⭐ Участник 1", self.outbox(2)[-1][1]["text"])
 
-    def publish_active(self, author, cell, hours="3 часа · по умолчанию", **content):
+    def publish_active(self, author, cell, hours="3 часа · по умолчанию", public=False, **content):
         self.update(message(author, "/ping"))
         self.click(author, cell)
         self.update(message(author, **content))
-        self.click(author, "Оставить активным в моей сети")
+        self.click(author, "Всем в боте" if public else "Только моему кругу")
         return self.click(author, hours)
+
+    def test_public_discovery_consent_removal_and_block(self):
+        self.publish_active(1, "B2 Отдать", public=True, text="Публичная история")
+        self.publish_active(1, "B2 Отдать", text="Только для круга")
+        self.publish_active(2, "B1 Взять", public=True, text="Послушаю")
+        self.update(message(2, "/browse"))
+        self.click(2, "Вне моего круга")
+        self.click(2, "Подходят мне")
+        self.click(2, "Инф ↑ · 1")
+        self.click(2, "Посмотреть · Участник 1 (@user1) · №1")
+        self.assertNotIn("Добавить в мой круг", [k["text"] for k in self.keys(2)])
+        self.click(2, "Откликнуться")
+        self.update(callback(2, "net:addmeet:1"))
+        self.update(callback(3, "net:yesmeet:1"))
+        self.update(callback(2, "net:yesmeet:1"))
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM network_requests").fetchone()[0], 0)
+        self.assertEqual(self.db.execute("SELECT state FROM meetings").fetchone()[0], "waiting")
+        self.click(1, "Принять")
+        for person in (1, 2):
+            self.assertIn("Добавить в мой круг", [k["text"] for k in self.keys(person)])
+        self.click(1, "Добавить в мой круг")
+        self.assertFalse(self.bot.network.connected(1, 2))
+        self.update(message(2, "/network"))
+        self.click(2, "Заявки в мой круг")
+        self.click(2, "Участник 1 (@user1)")
+        self.click(2, "Добавить")
+        self.assertTrue(self.bot.network.connected(1, 2))
+        self.update(callback(1, "net:star:2:0"))
+        self.update(callback(2, "net:star:1:0"))
+        self.update(message(1, "/network"))
+        self.click(1, "Список")
+        self.click(1, "⭐ Участник 2 (@user2)")
+        self.click(1, "Удалить из моего круга")
+        self.assertTrue(self.bot.network.connected(1, 2))
+        self.click(1, "Удалить из круга")
+        self.assertFalse(self.bot.network.connected(1, 2))
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM close_contacts").fetchone()[0], 0)
+        self.update(callback(2, "net:addmeet:1"))
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM network_requests WHERE status='pending'").fetchone()[0], 0)
+        self.update(callback(1, "browse:all_out"))
+        self.assertIn("Инф ↓ · 1", [k["text"] for k in self.keys(1)])
+        self.update(callback(1, "net:card:2"))
+        self.click(1, "Заблокировать")
+        self.click(1, "Заблокировать")
+        for user, cell in ((1, "Инф ↓ · 0"), (2, "Инф ↑ · 0")):
+            self.update(callback(user, "browse:all_out"))
+            self.assertIn(cell, [k["text"] for k in self.keys(user)])
+        self.update(callback(2, "view:1"))
+        self.assertIn("недоступен", self.outbox(2)[-1][1]["text"])
+        invite = self.group_invite()
+        self.update(message(2, "/start " + invite))
+        self.update(callback(2, "net:ask:" + invite[6:]))
+        self.assertIn("недоступно", self.outbox(2)[-1][1]["text"])
+        self.update(message(1, "/network"))
+        self.click(1, "Заблокированные")
+        self.click(1, "Участник 2 (@user2)")
+        self.click(1, "Разблокировать")
+        self.assertFalse(self.bot.network.connected(1, 2))
+        self.update(callback(1, "browse:all_out"))
+        self.assertIn("Инф ↓ · 1", [k["text"] for k in self.keys(1)])
+
+    def test_old_single_use_link_requires_approval_and_is_consumed_once(self):
+        self.update(message(1, "/start"))
+        self.db.execute("INSERT INTO invitations VALUES ('legacy', 1, 4000000000)")
+        self.update(message(2, "/start join_legacy"))
+        self.click(2, "Попроситься в круг")
+        self.assertFalse(self.bot.network.connected(1, 2))
+        self.update(callback(3, "join:legacy"))
+        self.assertIn("закрыта", self.outbox(3)[-1][1]["text"])
+        self.click(1, "Добавить")
+        self.assertTrue(self.bot.network.connected(1, 2))
+
+    def test_private_ping_never_available_outside_and_pending_offer_expires(self):
+        self.publish_active(1, "B2 Отдать", text="Закрытый пинг")
+        self.update(callback(2, "view:1"))
+        self.assertIn("недоступен", self.outbox(2)[-1][1]["text"])
+        self.publish_active(1, "B2 Отдать", public=True, text="Открытый пинг")
+        self.update(callback(2, "view:2"))
+        self.click(2, "Откликнуться")
+        self.update(callback(1, "close:2"))
+        self.update(callback(1, "net:yesmeet:1"))
+        self.update(callback(2, "net:addmeet:1"))
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM network_requests").fetchone()[0], 0)
 
     def keys(self, user):
         return [btn for row in self.outbox(user)[-1][1]["reply_markup"]["inline_keyboard"] for btn in row]
@@ -393,7 +475,7 @@ class BotTest(unittest.TestCase):
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM active_pings").fetchone()[0], 1)
         self.assertEqual(len(self.outbox(2)), before)
         self.update(message(2, "/start"))
-        self.click(2, "Пинги моей сети")
+        self.click(2, "Поиск пингов")
         self.click(2, "Инф ↑ · 1")
         self.assertNotIn("История", str(self.outbox(2)[-1]))
         author_messages = len(self.outbox(1))

@@ -6,18 +6,22 @@ from .storage import send
 
 
 DURATIONS = {"3": "3 часа", "1": "1 час", "24": "Сутки", "0": "Пока не закрою"}
-MODES = {"all", "fit", "all_close", "fit_close"}
+MODES = {"all", "fit", "all_close", "fit_close", "all_out", "fit_out"}
 PAGE_SIZE = 6
 LIVE = "a.closed = 0 AND (a.expires_at = 0 OR a.expires_at > ?)"
 OWN = f"FROM pings p JOIN active_pings a ON a.ping_id = p.id WHERE p.owner = ? AND {LIVE}"
 NETWORK = f"""
-    FROM contacts c
-    JOIN pings p ON p.owner = c.peer_id
-    JOIN active_pings a ON a.ping_id = p.id
+    FROM (SELECT ? AS viewer) v
+    JOIN active_pings a
+    JOIN pings p ON p.id = a.ping_id
     JOIN users u ON u.id = p.owner
-    LEFT JOIN close_contacts f ON f.user_id = c.user_id AND f.peer_id = c.peer_id
-    LEFT JOIN deliveries d ON d.ping_id = p.id AND d.recipient = c.user_id
-    WHERE c.user_id = ? AND {LIVE}
+    LEFT JOIN public_pings pub ON pub.ping_id = p.id
+    LEFT JOIN contacts c ON c.user_id = v.viewer AND c.peer_id = p.owner
+    LEFT JOIN close_contacts f ON f.user_id = v.viewer AND f.peer_id = p.owner
+    LEFT JOIN deliveries d ON d.ping_id = p.id AND d.recipient = v.viewer
+    WHERE p.owner <> v.viewer AND (c.peer_id IS NOT NULL OR pub.ping_id IS NOT NULL) AND {LIVE}
+      AND NOT EXISTS (SELECT 1 FROM blocks WHERE (owner = v.viewer AND peer = p.owner)
+                      OR (owner = p.owner AND peer = v.viewer))
 """
 
 
@@ -61,7 +65,7 @@ class ActivePings:
         elif action == "term" and len(parts) == 2 and number(parts[0]) and parts[1] in DURATIONS:
             self.manage(owner, int(parts[0]), hours=parts[1])
 
-    def publish(self, owner, draft, hours):
+    def publish(self, owner, draft, hours, public=False):
         if hours not in DURATIONS:
             return
         ping_id = self.db.execute(
@@ -69,10 +73,13 @@ class ActivePings:
             (owner, draft["cell"], draft["kind"], draft["content"], draft["caption"]),
         ).fetchone()["id"]
         self.db.execute("INSERT INTO active_pings (ping_id, expires_at) VALUES (?, ?)", (ping_id, expires_at(hours)))
+        if public:
+            self.db.execute("INSERT INTO public_pings VALUES (?)", (ping_id,))
         self.db.execute("DELETE FROM drafts WHERE owner = ?", (owner,))
         log_activity(self.db, owner, "published", ping_id)
-        send(self.db, owner, f"Пинг №{ping_id} теперь виден в твоей сети. Срок — {DURATIONS[hours].lower()}.",
-             [[button("Мои пинги", "mine"), button("Пинги моей сети", "browse:all")]])
+        audience = "всем в боте" if public else "только твоему кругу"
+        send(self.db, owner, f"Пинг №{ping_id} теперь виден {audience}. Срок — {DURATIONS[hours].lower()}.",
+             [[button("Мои пинги", "mine"), button("Поиск пингов", "browse:all")]])
 
     def is_published(self, ping_id):
         return self.db.execute("SELECT 1 FROM active_pings WHERE ping_id = ?", (ping_id,)).fetchone() is not None
@@ -94,7 +101,9 @@ class ActivePings:
 
     def search(self, viewer, mode, now):
         query = NETWORK + " AND COALESCE(d.status, 'pending') = 'pending'"
+        query += " AND NOT EXISTS (SELECT 1 FROM meetings m WHERE m.ping_id=p.id AND m.viewer=v.viewer AND m.state='waiting')"
         args = [viewer, now]
+        query += " AND c.peer_id IS NULL" if mode.endswith("_out") else " AND c.peer_id IS NOT NULL"
         if mode.endswith("_close"):
             query += " AND f.peer_id IS NOT NULL"
         if mode.startswith("fit"):
@@ -122,24 +131,27 @@ class ActivePings:
                 mark = "● " if cell in own else ""
                 row.append(button(f"{mark}{short} {symbol} · {counts.get(cell, 0)}", f"results:{mode}:{cell}:0"))
             rows.append(row)
-        base = mode.removesuffix("_close")
+        base, _, circle = mode.partition("_")
         close_only = mode.endswith("_close")
-        suffix = "_close" if close_only else ""
+        suffix = mode[len(base):]
         rows.append([button(("✓ " if base == key else "") + title, f"browse:{key}{suffix}")
                      for key, title in (("all", "Все"), ("fit", "Подходят мне"))])
-        toggle = base if close_only else base + "_close"
-        rows.append([button(("✓ " if close_only else "") + "Только близкие", f"browse:{toggle}")])
+        rows.append([button(("✓ " if circle == key else "") + title, f"browse:{base}{scope}")
+                     for key, title, scope in (("", "Мой круг", ""), ("close", "Близкие", "_close"),
+                                               ("out", "Вне моего круга", "_out"))])
         rows.extend([[button("Мои пинги", "mine"), button("Создать пинг", "new")],
-                     [button("Моя сеть", "network"), button("Как это работает", "help")]])
-        body = ("Пинги моей сети\n\n↓ взять · ↑ отдать · ✦ создать вместе\n"
-                "● — твоё намерение. Число — сколько пингов знакомых можно посмотреть. Нажми на ячейку.")
+                     [button("Управление кругом", "network"), button("Как это работает", "help")]])
+        body = ("Поиск пингов\n\n↓ взять · ↑ отдать · ✦ создать вместе\n"
+                "● — твоё намерение. Число — сколько пингов можно посмотреть. Нажми на ячейку.")
         if base == "fit" and not own:
             body += "\n\nОставь активный пинг, чтобы увидеть, кому сейчас подходит твоё намерение."
         elif close_only and not counts:
             body += "\n\nПо этому фильтру пингов пока нет. Отметить знакомых можно в разделе «Близкие»."
-            rows.append([button("Близкие", "net:people")])
+            rows.append([button("Выбрать близких", "net:people")])
+        elif circle == "out" and not counts:
+            body += "\n\nВ этом круге пока нет подходящих публичных пингов."
         elif not counts:
-            body += "\n\nПока здесь пусто. Можно оставить свой пинг или пригласить знакомого через «Моя сеть»."
+            body += "\n\nПока здесь пусто. Можно оставить свой пинг или пригласить знакомого через «Мой круг»."
         send(self.db, viewer, body, rows)
 
     def results(self, viewer, mode, cell, cursor):
@@ -171,7 +183,7 @@ class ActivePings:
                         f'manage:{row["id"]}')] for row in found[:PAGE_SIZE]]
         if len(found) > PAGE_SIZE:
             rows.append([button("Ещё пинги", f'mine:{found[PAGE_SIZE - 1]["id"]}')])
-        rows.extend([[button("Создать пинг", "new"), button("Пинги моей сети", "browse:all")]])
+        rows.extend([[button("Создать пинг", "new"), button("Поиск пингов", "browse:all")]])
         prompt = "Выбери пинг, чтобы поменять срок или закрыть его." if found else "Здесь пока нет активных пингов."
         send(self.db, owner, f"Мои пинги\n\n{prompt}", rows)
 

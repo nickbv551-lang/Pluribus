@@ -8,8 +8,8 @@ DEFAULT_WELCOME = (
     "как раз есть полчаса, чтобы спокойно выслушать друга. Пинг — это способ дать своим знать, "
     "на что ты сейчас настроен.\n\n"
     "Нажми «Создать пинг», выбери ячейку и добавь пару слов, голосовое или видео. Можно отправить "
-    "пинг кому-то лично или оставить его в своей сети на время. А если хочется посмотреть, "
-    "на что настроены знакомые, открой «Пинги моей сети»."
+    "пинг кому-то лично или оставить его в своём круге на время. А если хочется посмотреть, "
+    "на что настроены знакомые, открой «Поиск пингов»."
 )
 PAGE_SIZE = 50
 
@@ -20,6 +20,13 @@ def migrate_welcome(db):
     ).fetchone()
     if applied:
         db.execute("UPDATE bot_welcome SET text = ? WHERE id = 1", (DEFAULT_WELCOME,))
+
+    circle = db.execute(
+        "INSERT OR IGNORE INTO app_migrations (name) VALUES ('circle-welcome') RETURNING name"
+    ).fetchone()
+    if circle:
+        previous = DEFAULT_WELCOME.replace("в своём круге", "в своей сети").replace("Поиск пингов", "Пинги моей сети")
+        db.execute("UPDATE bot_welcome SET text=? WHERE id=1 AND text=?", (DEFAULT_WELCOME, previous))
 
 
 def welcome_settings(db):

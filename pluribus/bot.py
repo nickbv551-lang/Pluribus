@@ -19,10 +19,10 @@ CONTACT_PAGE_SIZE = 6
 COMMANDS = [
     {"command": "start", "description": "Открыть меню Pluribus"},
     {"command": "ping", "description": "Создать пинг"},
-    {"command": "browse", "description": "Пинги моей сети"},
+    {"command": "browse", "description": "Поиск пингов"},
     {"command": "mine", "description": "Мои активные пинги"},
     {"command": "help", "description": "Как это работает"},
-    {"command": "network", "description": "Моя сеть"},
+    {"command": "circle", "description": "Мой круг"},
     {"command": "cancel", "description": "Отменить текущее действие"},
 ]
 
@@ -56,8 +56,8 @@ def welcome_messages(owner, welcome):
         owner,
         f"{escape(welcome['text'])}\n\n<b>Матрица намерений</b>\n<pre>{matrix}</pre>",
         [
-            [button("Создать пинг", "new"), button("Пинги моей сети", "browse:all")],
-            [button("Мои пинги", "mine"), button("Моя сеть", "network")],
+            [button("Создать пинг", "new"), button("Поиск пингов", "browse:all")],
+            [button("Мои пинги", "mine"), button("Мой круг", "network")],
             [button("Как это работает", "help")],
         ],
         parse_mode="HTML",
@@ -107,7 +107,7 @@ class Bot:
             self.start(owner, parts[1] if len(parts) == 2 else "")
         elif command == "/ping":
             self.start_ping(owner)
-        elif command == "/network":
+        elif command in {"/circle", "/network"}:
             self.network.menu(owner)
         elif command == "/browse":
             self.active.matrix(owner, "all")
@@ -131,7 +131,7 @@ class Bot:
         if self.welcome_video or not invited:
             self.menu(owner)
         if payload.startswith("join_"):
-            self.network.offer_invitation(owner, payload[5:])
+            self.network.offer(owner, payload[5:], submit=False, legacy=True)
         elif payload.startswith("group_"):
             self.network.group_offer(owner, payload[6:])
 
@@ -142,9 +142,9 @@ class Bot:
         elif action == "network":
             self.network.menu(owner)
         elif action == "invite":
-            self.network.create_invitation(owner)
+            self.network.group_link(owner)
         elif action == "join":
-            self.network.accept_invitation(owner, arguments)
+            self.network.offer(owner, arguments, submit=True, legacy=True)
         elif action == "net":
             self.network.navigate(owner, arguments)
         elif action == "menu":
@@ -153,7 +153,7 @@ class Bot:
             show_guide(self.db, owner, arguments)
         elif action in {"browse", "results", "mine", "manage", "term", "close"}:
             self.active.navigate(owner, action, arguments)
-        elif action in {"cell", "audience", "send", "cancel", "mode", "duration", "publish"}:
+        elif action in {"cell", "audience", "send", "cancel", "mode", "duration", "publish", "public"}:
             token, _, value = arguments.partition(":")
             self.edit_draft(owner, action, token, value)
         elif (action == "view" or action in RESPONSES) and arguments.isascii() and arguments.isdecimal():
@@ -212,10 +212,10 @@ class Bot:
             self.db.execute("UPDATE drafts SET cell = ? WHERE owner = ?", (value, owner))
             send(self.db, owner, f"{value} · {CELLS[value]}\n\nОтправьте текст, голосовое или видео.")
         elif action == "duration" and draft["kind"]:
-            send(self.db, owner, "На сколько оставить пинг в сети? Обычно — на 3 часа.",
-                 duration_buttons(f"publish:{token}") + [[button("Назад", f"mode:{token}")]])
-        elif action == "publish" and draft["kind"]:
-            self.active.publish(owner, draft, value)
+            send(self.db, owner, "На сколько оставить пинг в круге? Обычно — на 3 часа.",
+                 duration_buttons(f'{"public" if value == "public" else "publish"}:{token}') + [[button("Назад", f"mode:{token}")]])
+        elif action in {"publish", "public"} and draft["kind"]:
+            self.active.publish(owner, draft, value, public=action == "public")
         elif action == "mode" and draft["kind"]:
             self.show_mode(owner, draft)
         elif action == "audience" and draft["kind"] and value.isascii() and value.isdecimal():
@@ -248,9 +248,10 @@ class Bot:
 
     def show_mode(self, owner, draft):
         token = draft["token"]
-        send(self.db, owner, "Как поделиться пингом? Активный пинг появится в матрице знакомых.", [
+        send(self.db, owner, "Кому показать пинг? Для активного пинга обычный круг видимости — твои знакомые.", [
             [button("Отправить сейчас", f"audience:{token}:0")],
-            [button("Оставить активным в моей сети", f"duration:{token}")],
+            [button("Только моему кругу", f"duration:{token}")],
+            [button("Всем в боте", f"duration:{token}:public")],
             [button("Отменить", f"cancel:{token}")],
         ])
 
@@ -259,7 +260,7 @@ class Bot:
         contacts = self.contacts(owner)
         if not contacts:
             send(
-                self.db, owner, "Пинг сохранён. Добавьте знакомого в сеть и обновите список.",
+                self.db, owner, "Пинг сохранён. Добавьте знакомого в круг и обновите список.",
                 [
                     [button("Создать ссылку-приглашение", "invite")],
                     [button("Обновить список", f"audience:{token}:0")],
@@ -271,7 +272,7 @@ class Bot:
         end_page = (len(contacts) - 1) // CONTACT_PAGE_SIZE
         page = min(page, end_page)
         first = page * CONTACT_PAGE_SIZE
-        rows = [[button(f"Отправить в мою сеть ({len(contacts)})", f"send:{token}:network")]]
+        rows = [[button(f"Отправить в мой круг ({len(contacts)})", f"send:{token}:network")]]
         rows.extend(
             [button(label(peer), f'send:{token}:{peer["id"]}')]
             for peer in contacts[first:first + CONTACT_PAGE_SIZE]
@@ -312,7 +313,7 @@ class Bot:
             self.db.execute(
                 "INSERT INTO delivery_previews (ping_id, recipient) VALUES (?, ?)", (ping_id, recipient),
             )
-            send(self.db, recipient, ping_heading(ping_id, sender, draft["cell"], peer["marked_sender"]), buttons)
+            send(self.db, recipient, ping_heading(ping_id, sender, draft["cell"], peer["marked_sender"]), buttons, peer=owner)
         self.db.execute("DELETE FROM drafts WHERE owner = ?", (owner,))
         send(self.db, owner, f"Пинг №{ping_id} поставлен в очередь. Получателей: {len(recipients)}.")
 
@@ -321,14 +322,14 @@ class Bot:
         content = ping["content"] if media == "text" else ping["caption"]
         combined = f"{heading}\n\n{content}" if content else heading
         if not fits(combined, 4096 if media == "text" else 1024):
-            send(self.db, recipient, heading)
+            send(self.db, recipient, heading, peer=ping["id"])
             combined = content
         if media == "text":
-            send(self.db, recipient, combined, buttons)
+            send(self.db, recipient, combined, buttons, peer=ping["id"])
         else:
             queue(
                 self.db, {"voice": "sendVoice", "video": "sendVideo"}[media],
-                chat_id=recipient, **{media: ping["content"]}, caption=combined,
+                chat_id=recipient, peer=ping["id"], **{media: ping["content"]}, caption=combined,
                 reply_markup={"inline_keyboard": buttons},
             )
 
@@ -352,10 +353,17 @@ class Bot:
         ).fetchone()
         if not sender:
             return
+        connected = self.network.connected(recipient, sender["id"])
+        if not active and not connected:
+            send(self.db, recipient, "Этот пинг больше недоступен.")
+            return
         if sender["status"] in {"accepted", "declined"}:
             send(self.db, recipient, "Этот отклик уже учтён.")
             return
 
+        if self.db.execute("SELECT 1 FROM meetings WHERE ping_id=? AND viewer=? AND state='waiting'", (ping_id, recipient)).fetchone():
+            send(self.db, recipient, "Отклик уже отправлен.")
+            return
         if action == "view":
             if sender["viewed"] == 0 or active:
                 self.db.execute(
@@ -366,6 +374,8 @@ class Bot:
                 buttons = response_buttons(ping_id)
                 if active:
                     buttons[0][0] = button("Откликнуться", f"accept:{ping_id}")
+                if not connected:
+                    buttons.append([button("Заблокировать", f'net:ban:{sender["id"]}')])
                 self.queue_ping(recipient, sender, heading, buttons)
                 if not sender["viewed"]:
                     log_activity(self.db, recipient, "viewed", ping_id)
@@ -376,6 +386,9 @@ class Bot:
         status = RESPONSES[action]
         if status == "accepted" and sender["viewed"] == 0:
             send(self.db, recipient, "Сначала нажмите «Посмотреть».")
+            return
+        if status == "accepted" and not connected:
+            self.network.offer_meeting(sender["id"], recipient, ping_id)
             return
         # Only messages sent before previews offered to request details.
         if status == "details" and sender["viewed"] is not None:
@@ -393,15 +406,15 @@ class Bot:
         if status == "details":
             send(
                 self.db, sender["id"], f'{label(peer)} просит подробности к пингу №{ping_id}.',
-                [[button("Ответить", f"reply:{ping_id}:{recipient}")]],
+                [[button("Ответить", f"reply:{ping_id}:{recipient}")]], peer=recipient,
             )
             send(self.db, recipient, "Запрос подробностей отправлен автору.")
         elif status == "accepted":
             send(
                 self.db, sender["id"], f'{label(peer)} принял(а) пинг №{ping_id}.',
-                [[chat_button(peer)]],
+                [[chat_button(peer)]], peer=recipient,
             )
-            send(self.db, recipient, "Пинг принят. Договориться о звонке можно в чате.", [[chat_button(sender)]])
+            send(self.db, recipient, "Пинг принят. Договориться о звонке можно в чате.", [[chat_button(sender)]], peer=sender["id"])
         else:
             send(self.db, recipient, "Пинг отклонён.")
 
@@ -446,6 +459,6 @@ class Bot:
         if fits(f"{heading}\n\n{text}", 4096):
             text = f"{heading}\n\n{text}"
         else:
-            send(self.db, recipient, heading)
-        send(self.db, recipient, text, response_buttons(ping_id))
+            send(self.db, recipient, heading, peer=owner)
+        send(self.db, recipient, text, response_buttons(ping_id), peer=owner)
         send(self.db, owner, "Подробности отправлены.")

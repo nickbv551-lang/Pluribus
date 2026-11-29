@@ -53,6 +53,17 @@ CREATE TABLE IF NOT EXISTS network_requests (
 CREATE UNIQUE INDEX IF NOT EXISTS pending_network_request ON network_requests(owner, applicant)
     WHERE status = 'pending';
 
+CREATE TABLE IF NOT EXISTS blocks (
+    owner INTEGER NOT NULL REFERENCES users(id),
+    peer INTEGER NOT NULL REFERENCES users(id),
+    PRIMARY KEY (owner, peer), CHECK (owner <> peer)
+);
+CREATE TABLE IF NOT EXISTS former_contacts (
+    owner INTEGER NOT NULL REFERENCES users(id),
+    peer INTEGER NOT NULL REFERENCES users(id),
+    PRIMARY KEY (owner, peer)
+);
+
 CREATE TABLE IF NOT EXISTS drafts (
     owner INTEGER PRIMARY KEY REFERENCES users(id),
     token TEXT NOT NULL,
@@ -77,6 +88,18 @@ CREATE TABLE IF NOT EXISTS active_pings (
     expires_at INTEGER NOT NULL,
     closed INTEGER NOT NULL DEFAULT 0
 );
+
+CREATE TABLE IF NOT EXISTS public_pings (ping_id INTEGER PRIMARY KEY REFERENCES active_pings(ping_id));
+
+CREATE TABLE IF NOT EXISTS meetings (
+    id INTEGER PRIMARY KEY,
+    ping_id INTEGER NOT NULL REFERENCES public_pings(ping_id),
+    author INTEGER NOT NULL REFERENCES users(id),
+    viewer INTEGER NOT NULL REFERENCES users(id),
+    state TEXT NOT NULL CHECK (state IN ('waiting', 'accepted', 'skipped', 'revoked')),
+    UNIQUE (ping_id, viewer)
+);
+CREATE INDEX IF NOT EXISTS meetings_pair ON meetings(author, viewer);
 
 CREATE TABLE IF NOT EXISTS deliveries (
     ping_id INTEGER NOT NULL REFERENCES pings(id),
@@ -128,6 +151,13 @@ CREATE TABLE IF NOT EXISTS outbox (
     attempts INTEGER NOT NULL DEFAULT 0
 );
 
+CREATE TABLE IF NOT EXISTS outbox_pairs (
+    message INTEGER PRIMARY KEY REFERENCES outbox(id) ON DELETE CASCADE,
+    first_user INTEGER NOT NULL,
+    second_user INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS queued_by_pair ON outbox_pairs(first_user, second_user);
+
 CREATE TABLE IF NOT EXISTS polling_cursor (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     update_id INTEGER NOT NULL,
@@ -153,11 +183,14 @@ def open_database(path: str) -> sqlite3.Connection:
     return db
 
 
-def queue(db: sqlite3.Connection, method: str, **payload) -> None:
-    db.execute(
-        "INSERT INTO outbox (method, payload) VALUES (?, ?)",
+def queue(db: sqlite3.Connection, method: str, *, peer=None, **payload) -> None:
+    inserted = db.execute(
+        "INSERT INTO outbox (method, payload) VALUES (?, ?) RETURNING id",
         (method, json.dumps(payload, ensure_ascii=False)),
-    )
+    ).fetchone()
+    if peer is not None:
+        pair = sorted((peer, payload["chat_id"]))
+        db.execute("INSERT INTO outbox_pairs VALUES (?,?,?)", (inserted["id"], *pair))
 
 
 def message_payload(chat_id: int, text: str, buttons=None, *, parse_mode: str | None = None) -> dict:
@@ -169,8 +202,8 @@ def message_payload(chat_id: int, text: str, buttons=None, *, parse_mode: str | 
     return payload
 
 
-def send(db: sqlite3.Connection, chat_id: int, text: str, buttons=None, *, parse_mode: str | None = None) -> None:
-    queue(db, "sendMessage", **message_payload(chat_id, text, buttons, parse_mode=parse_mode))
+def send(db: sqlite3.Connection, chat_id: int, text: str, buttons=None, *, peer=None, parse_mode: str | None = None) -> None:
+    queue(db, "sendMessage", peer=peer, **message_payload(chat_id, text, buttons, parse_mode=parse_mode))
 
 
 def remember_update(db: sqlite3.Connection, update_id: int) -> None:
