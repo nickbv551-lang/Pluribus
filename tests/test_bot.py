@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest.mock import Mock
 
 from pluribus.admin_data import activity_filters, activity_page, log_activity, save_welcome, welcome_settings
-from pluribus.bot import Bot
+from pluribus.bot import Bot, welcome_messages
 from pluribus.storage import last_update, open_database
 from pluribus.telegram import TelegramError, flush_outbox
 
@@ -84,7 +84,9 @@ class BotTest(unittest.TestCase):
         self.assertIn("Привет &lt;друг&gt;", welcome[1]["text"])
         self.assertIn("Матрица намерений", welcome[1]["text"])
         with self.db:
-            self.bot.menu(1, welcome={"text": "Черновик", "photo": ""})
+            preview = list(welcome_messages(1, {"text": "Черновик", "photo": ""}))
+            self.assertEqual([method for method, _ in preview], ["sendMessage"])
+            self.assertIn("Черновик", preview[0][1]["text"])
             self.assertEqual(welcome_settings(self.db), {"text": "Привет <друг>", "photo": "photo-file"})
             save_welcome(self.db, "Привет!", "")
         self.update(message(3, "/start"))

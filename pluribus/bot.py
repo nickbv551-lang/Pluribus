@@ -3,7 +3,7 @@ import time
 from html import escape
 
 from .admin_data import log_activity, welcome_settings
-from .storage import last_update, queue, remember_update, send
+from .storage import last_update, message_payload, queue, remember_update, send
 
 
 MATRIX = (
@@ -65,6 +65,24 @@ def ping_heading(ping_id, sender, cell):
 
 def fits(text, limit):
     return len(text.encode("utf-16-le")) // 2 <= limit
+
+
+def welcome_messages(owner, welcome):
+    if welcome["photo"]:
+        yield "sendPhoto", {"chat_id": owner, "photo": welcome["photo"]}
+    widths = tuple(map(len, ACTIONS))
+    header = " " * 11 + " ".join(ACTIONS)
+    rows = [
+        f"{subject:11}" + " ".join(f"{row + str(column):^{width}}" for column, width in enumerate(widths, 1))
+        for (row, _), subject in zip(MATRIX, MATRIX_LABELS)
+    ]
+    matrix = "\n".join(line.rstrip() for line in [header, *rows])
+    yield "sendMessage", message_payload(
+        owner,
+        f"{escape(welcome['text'])}\n\n<b>Матрица намерений</b>\n<pre>{matrix}</pre>",
+        [[button("Создать пинг", "new")], [button("Моя сеть", "network")]],
+        parse_mode="HTML",
+    )
 
 
 class Bot:
@@ -141,24 +159,9 @@ class Bot:
             if all(value.isascii() and value.isdecimal() for value in (ping_id, recipient)):
                 self.start_clarification(owner, int(ping_id), int(recipient))
 
-    def menu(self, owner, *, welcome=None):
-        if welcome is None:
-            welcome = welcome_settings(self.db)
-        if welcome["photo"]:
-            queue(self.db, "sendPhoto", chat_id=owner, photo=welcome["photo"])
-        widths = tuple(map(len, ACTIONS))
-        header = " " * 11 + " ".join(ACTIONS)
-        rows = [
-            f"{subject:11}" + " ".join(f"{row + str(column):^{width}}" for column, width in enumerate(widths, 1))
-            for (row, _), subject in zip(MATRIX, MATRIX_LABELS)
-        ]
-        matrix = "\n".join(line.rstrip() for line in [header, *rows])
-        send(
-            self.db, owner,
-            f"{escape(welcome['text'])}\n\n<b>Матрица намерений</b>\n<pre>{matrix}</pre>",
-            [[button("Создать пинг", "new")], [button("Моя сеть", "network")]],
-            parse_mode="HTML",
-        )
+    def menu(self, owner):
+        for method, payload in welcome_messages(owner, welcome_settings(self.db)):
+            queue(self.db, method, **payload)
 
     def contacts(self, owner, peer=None):
         return self.db.execute(

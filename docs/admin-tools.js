@@ -46,7 +46,7 @@
     const save = get("welcome-save");
     const previewButton = get("welcome-preview");
     save.disabled = previewButton.disabled = true;
-    showMessage("welcome-message", "");
+    showMessage("welcome-message", preview ? "Отправляю предпросмотр…" : "Сохраняю приветствие…");
     try {
       const body = new FormData();
       body.set("text", get("welcome-text").value);
@@ -59,7 +59,7 @@
       }
       const current = await api(preview ? "/admin/welcome/preview" : "/admin/welcome", "POST", body);
       if (!preview) setWelcome(current);
-      showMessage("welcome-message", preview ? "Проверьте предпросмотр в чате с ботом." : "Приветствие сохранено.");
+      showMessage("welcome-message", preview ? "Предпросмотр отправлен в чат с ботом." : "Приветствие сохранено.");
     } catch (error) {
       showMessage("welcome-message", error.message, true);
     } finally {

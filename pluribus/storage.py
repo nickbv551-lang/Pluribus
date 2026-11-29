@@ -123,13 +123,17 @@ def queue(db: sqlite3.Connection, method: str, **payload) -> None:
     )
 
 
-def send(db: sqlite3.Connection, chat_id: int, text: str, buttons=None, *, parse_mode: str | None = None) -> None:
+def message_payload(chat_id: int, text: str, buttons=None, *, parse_mode: str | None = None) -> dict:
     payload = {"chat_id": chat_id, "text": text, "link_preview_options": {"is_disabled": True}}
     if buttons:
         payload["reply_markup"] = {"inline_keyboard": buttons}
     if parse_mode:
         payload["parse_mode"] = parse_mode
-    queue(db, "sendMessage", **payload)
+    return payload
+
+
+def send(db: sqlite3.Connection, chat_id: int, text: str, buttons=None, *, parse_mode: str | None = None) -> None:
+    queue(db, "sendMessage", **message_payload(chat_id, text, buttons, parse_mode=parse_mode))
 
 
 def remember_update(db: sqlite3.Connection, update_id: int) -> None:

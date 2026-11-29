@@ -13,7 +13,7 @@ from workers import Blob, DurableObject, FormData, Response, WorkerEntrypoint
 
 from admin_auth import AUTH_SCHEMA, LOGIN_TTL, SESSION_TTL, AdminAuth
 from pluribus.admin_data import activity_filters, activity_page, save_welcome, welcome_settings
-from pluribus.bot import Bot, COMMANDS, fits
+from pluribus.bot import Bot, COMMANDS, fits, welcome_messages
 from pluribus.storage import SCHEMA
 
 
@@ -276,7 +276,8 @@ class Default(WorkerEntrypoint):
             return json_reply({"error": "Введите приветствие длиной до 3000 символов."}, 400, cors)
         text = text.strip()
         remove = form.get("remove") == "1"
-        upload = form.get("photo")
+        # A missing FormData field can be JavaScript null rather than Python None.
+        upload = form["photo"] if "photo" in form else None
         if upload is not None and (
             remove or not isinstance(upload, Blob) or not 0 < upload.size <= MAX_WELCOME_PHOTO
             or upload.content_type not in {"image/jpeg", "image/png"}
@@ -300,7 +301,15 @@ class Default(WorkerEntrypoint):
 
         if preview:
             # Telegram already delivered the uploaded photo to the administrator.
-            await db.preview_welcome(text, "" if upload is not None else photo)
+            error = await db.preview_welcome(text, "" if upload is not None else photo)
+            if error:
+                if error in {400, 403}:
+                    message = "Telegram не принял предпросмотр. Откройте чат с ботом, нажмите /start и проверьте фото."
+                elif error == 429:
+                    message = "Telegram ограничил частоту отправки. Подождите немного и попробуйте снова."
+                else:
+                    message = "Telegram пока не подтвердил отправку. Попробуйте немного позже."
+                return json_reply({"error": message}, 502, cors)
             return json_reply({"ok": True}, headers=cors)
         await db.set_welcome(text, photo)
         return json_reply(json.loads(await db.welcome()), headers=cors)
@@ -376,13 +385,15 @@ class PluribusStore(DurableObject):
         save_welcome(self.db, text, photo)
 
     async def preview_welcome(self, text, photo):
-        def apply():
-            current = welcome_settings(self.db)
-            draft = {"text": text, "photo": current["photo"] if photo is None else photo}
-            Bot(self.db, self.username()).menu(self.auth.owner, welcome=draft)
-
-        self.transaction(apply)
-        await self.schedule_outbox()
+        current = welcome_settings(self.db)
+        draft = {"text": text, "photo": current["photo"] if photo is None else photo}
+        token = telegram_token(self.env)
+        try:
+            for method, payload in welcome_messages(self.auth.owner, draft):
+                await telegram(token, method, **payload)
+        except TelegramFailure as error:
+            return error.code or 502
+        return 0
 
     def activity(self, filters):
         return json.dumps(activity_page(self.db, json.loads(filters)), ensure_ascii=False)
