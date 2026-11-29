@@ -341,6 +341,10 @@ class PluribusStore(DurableObject):
         row = self.db.execute("SELECT value FROM settings WHERE name = 'username'").fetchone()
         return row["value"] if row else ""
 
+    def welcome_video(self):
+        row = self.db.execute("SELECT value FROM settings WHERE name = 'welcome_video'").fetchone()
+        return row["value"] if row else ""
+
     def transaction(self, operation):
         callback = create_proxy(operation)
         try:
@@ -428,7 +432,7 @@ class PluribusStore(DurableObject):
                 "INSERT OR IGNORE INTO seen_updates VALUES (?, ?) RETURNING id", (update["update_id"], now),
             ).fetchone()
             if inserted and not self.auth.telegram_update(update):
-                Bot(self.db, username).handle_update(update)
+                Bot(self.db, username, welcome_video=self.welcome_video()).handle_update(update)
 
         self.transaction(apply)
         await self.schedule_outbox()

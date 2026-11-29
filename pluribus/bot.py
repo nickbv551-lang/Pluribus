@@ -86,9 +86,10 @@ def welcome_messages(owner, welcome):
 
 
 class Bot:
-    def __init__(self, db, username):
+    def __init__(self, db, username, *, welcome_video=""):
         self.db = db
         self.username = username
+        self.welcome_video = welcome_video
 
     def process_update(self, update):
         with self.db:
@@ -122,11 +123,7 @@ class Bot:
         parts = text.split(maxsplit=1)
         command = parts[0].split("@", 1)[0] if parts and parts[0].startswith("/") else ""
         if command == "/start":
-            log_activity(self.db, owner, "start")
-            if len(parts) == 2 and parts[1].startswith("join_"):
-                self.offer_invitation(owner, parts[1][5:])
-            else:
-                self.menu(owner)
+            self.start(owner, parts[1] if len(parts) == 2 else "")
         elif command == "/ping":
             self.start_ping(owner)
         elif command == "/network":
@@ -138,6 +135,20 @@ class Bot:
             self.send_clarification(owner, text)
         else:
             self.save_content(owner, message)
+
+    def start(self, owner, payload):
+        show_video = self.welcome_video and not self.db.execute(
+            "SELECT 1 FROM activity_log WHERE actor = ? AND action = 'start' LIMIT 1",
+            (owner,),
+        ).fetchone()
+        log_activity(self.db, owner, "start")
+        if show_video:
+            queue(self.db, "sendVideo", chat_id=owner, video=self.welcome_video, supports_streaming=True)
+        invited = payload.startswith("join_")
+        if show_video or not invited:
+            self.menu(owner)
+        if invited:
+            self.offer_invitation(owner, payload[5:])
 
     def callback(self, owner, data):
         action, _, arguments = data.partition(":")

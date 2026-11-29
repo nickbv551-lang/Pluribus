@@ -74,6 +74,32 @@ class BotTest(unittest.TestCase):
             ["Состояние", "C1", "C2", "C3"],
         ])
 
+    def test_welcome_video_is_sent_before_the_greeting_once(self):
+        self.bot = Bot(self.db, "PluribusTestBot", welcome_video="intro-file")
+        update = self.update(message(2, "/start"))
+        self.bot.process_update(update)
+        self.bot = Bot(self.db, "PluribusTestBot", welcome_video="intro-file")
+        self.update(message(2, "/start"))
+        video, greeting, second_greeting = self.outbox(2)
+        self.assertEqual(video, ("sendVideo", {"chat_id": 2, "video": "intro-file", "supports_streaming": True}))
+        self.assertEqual(greeting, second_greeting)
+        self.assertIn("Матрица намерений", greeting[1]["text"])
+
+    def test_existing_start_is_kept_when_video_is_configured(self):
+        self.update(message(2, "/start"))
+        self.bot = Bot(self.db, "PluribusTestBot", welcome_video="intro-file")
+        self.update(message(2, "/start"))
+        self.assertEqual([method for method, _ in self.outbox(2)], ["sendMessage", "sendMessage"])
+
+    def test_invited_new_member_gets_video_greeting_and_invitation(self):
+        self.bot = Bot(self.db, "PluribusTestBot", welcome_video="intro-file")
+        self.connect(2)
+        video, greeting, invitation, joined = self.outbox(2)
+        self.assertEqual(video[0], "sendVideo")
+        self.assertIn("Матрица намерений", greeting[1]["text"])
+        self.assertIn("приглашает вас", invitation[1]["text"])
+        self.assertIn("в вашей сети", joined[1]["text"])
+
     def test_saved_welcome_sends_photo_first_and_preserves_it_on_text_edit(self):
         with self.db:
             save_welcome(self.db, "Привет!", "photo-file")
