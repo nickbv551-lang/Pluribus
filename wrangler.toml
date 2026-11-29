@@ -10,6 +10,7 @@ keep_vars = true
 directory = "./docs"
 
 [vars]
+SHARE_PAGE_URL = "https://pluribus.luribus-cloudflare-deploy.workers.dev/share/"
 ADMIN_ORIGIN = "https://nickbv551-lang.github.io"
 
 [[durable_objects.bindings]]

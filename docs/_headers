@@ -1,2 +1,5 @@
 /*
   X-Frame-Options: DENY
+/share/*
+  ! X-Frame-Options
+  Referrer-Policy: no-referrer

@@ -273,8 +273,42 @@ class BotTest(unittest.TestCase):
     def group_invite(self):
         self.update(message(1, "/network"))
         self.click(1, "Пригласить")
-        invitation = self.outbox(1)[-1][1]
-        return invitation["text"].split("?start=")[1]
+        self.click(1, "Пригласить в мой круг")
+        invitation = self.outbox(1)[-2][1]
+        return invitation["reply_markup"]["inline_keyboard"][0][0]["url"].split("?start=")[1]
+
+    def test_share_video_to_channel_and_personal_circle(self):
+        from pluribus.sharing import INVITE, POST, share_controls
+
+        page = "https://example.test/share/"
+        self.bot = Bot(self.db, "TestBot", welcome_video=INTRO_VIDEO, share_page=page)
+        self.update(message(1, "/circle"))
+        self.click(1, "Пригласить")
+        self.click(1, "Поделиться ботом")
+        for personal, caption, cta in ((False, POST, "Открыть бота"), (True, INVITE, "Попроситься в круг")):
+            if personal:
+                self.update(message(1, "/circle"))
+                self.click(1, "Пригласить")
+                self.click(1, "Пригласить в мой круг")
+            (video_method, video), (prepare_method, task) = self.outbox(1)[-2:]
+            self.assertEqual((video_method, prepare_method), ("sendVideo", "prepareShare"))
+            self.assertEqual(video["video"], INTRO_VIDEO["video"])
+            result = task["result"]
+            self.assertEqual(result["video_file_id"], video["video"])
+            self.assertEqual(result["caption"], video["caption"])
+            self.assertEqual(result["reply_markup"], video["reply_markup"])
+            ((link,),) = result["reply_markup"]["inline_keyboard"]
+            self.assertEqual(link["text"], cta)
+            self.assertEqual(result["caption"], caption + "\n\n" + link["url"])
+            if personal:
+                self.assertTrue(link["url"].startswith("https://t.me/TestBot?start=group_"))
+            else:
+                self.assertEqual(link["url"], "https://t.me/TestBot")
+                self.assertEqual(self.db.execute("SELECT COUNT(*) FROM group_invites").fetchone()[0], 0)
+            self.assertEqual(self.db.execute("SELECT COUNT(*) FROM network_requests").fetchone()[0], 0)
+            controls = share_controls(1, task["controls"], page, {"id": "A+B", "expiration_date": 100})
+            self.assertEqual(controls["reply_markup"]["inline_keyboard"][0][0]["web_app"]["url"],
+                             page + "?id=A%2BB&until=100")
 
     def test_group_invite_approval_revocation_and_replayed_buttons(self):
         invite = self.group_invite()

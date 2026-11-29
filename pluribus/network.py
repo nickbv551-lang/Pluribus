@@ -1,23 +1,21 @@
 import secrets
 import time
-from urllib.parse import urlencode
 
 from .admin_data import log_activity
 from .matrix import button, chat_button, label, marked_label
-from .storage import send
+from .sharing import INVITE, POST, cached_video, share_controls
+from .storage import queue, send
 
 
 PAGE_SIZE = 6
 
 
-def share_button(url):
-    return {"text": "Поделиться ссылкой", "url": "https://t.me/share/url?" + urlencode({"url": url})}
-
-
 class Network:
-    def __init__(self, db, username):
+    def __init__(self, db, username, welcome_video=None, share_page=""):
         self.db = db
         self.username = username
+        self.welcome_video = welcome_video
+        self.share_page = share_page
 
     def menu(self, owner):
         counts = self.db.execute("""
@@ -27,14 +25,16 @@ class Network:
         """, (owner, owner)).fetchone()
         send(self.db, owner, f'В боте — {counts["total"]} · В твоём круге — {counts["members"]} · Близких — {counts["favorites"]}', [
             [button("Список", "net:list"), button("Близкие", "net:favorites")],
-            [button("Пригласить", "net:group"), button("Заявки в мой круг", "net:requests")],
+            [button("Пригласить", "net:share"), button("Заявки в мой круг", "net:requests")],
             [button("Заблокированные", "net:blocked")],
         ])
 
     def navigate(self, owner, arguments):
         action, _, value = arguments.partition(":")
-        if action == "group":
-            self.group_link(owner)
+        if action == "share":
+            self.share_menu(owner)
+        elif action in {"group", "post"}:
+            self.share_card(owner, personal=action == "group")
         elif action == "revoke":
             removed = self.db.execute("DELETE FROM group_invites WHERE owner = ? AND token = ? RETURNING owner",
                                       (owner, value)).fetchone()
@@ -177,13 +177,33 @@ class Network:
                            ((recipient=? AND ping_id IN (SELECT id FROM pings WHERE owner=?))
                            OR (recipient=? AND ping_id IN (SELECT id FROM pings WHERE owner=?)))""", pair)
 
-    def group_link(self, owner):
-        self.db.execute("INSERT OR IGNORE INTO group_invites VALUES (?, ?)", (owner, secrets.token_urlsafe(16)))
-        token = self.db.execute("SELECT token FROM group_invites WHERE owner = ?", (owner,)).fetchone()["token"]
-        url = f"https://t.me/{self.username}?start=group_{token}"
-        send(self.db, owner, "Перешли эту ссылку нескольким знакомым. Каждый сможет подать заявку, "
-             f"а ты решишь, кого добавить. Ссылка действует, пока ты её не закроешь.\n\n{url}",
-             [[share_button(url)], [button("Закрыть ссылку", f"net:revoke:{token}")], [button("Заявки в мой круг", "net:requests")]])
+    def share_menu(self, owner):
+        send(self.db, owner, "Что отправить?", [
+            [button("Пригласить в мой круг", "net:group")],
+            [button("Поделиться ботом", "net:post")],
+        ])
+
+    def share_card(self, owner, personal):
+        url = f"https://t.me/{self.username}"
+        controls = []
+        if personal:
+            self.db.execute("INSERT OR IGNORE INTO group_invites VALUES (?, ?)", (owner, secrets.token_urlsafe(16)))
+            token = self.db.execute("SELECT token FROM group_invites WHERE owner = ?", (owner,)).fetchone()["token"]
+            url += f"?start=group_{token}"
+            controls = [[button("Закрыть ссылку", f"net:revoke:{token}")], [button("Заявки в мой круг", "net:requests")]]
+        controls.append([button("Назад", "net:share")])
+        caption = (INVITE if personal else POST) + "\n\n" + url
+        markup = {"inline_keyboard": [[{"text": "Попроситься в круг" if personal else "Открыть бота", "url": url}]]}
+        if self.welcome_video:
+            queue(self.db, "sendVideo", chat_id=owner, **self.welcome_video,
+                  supports_streaming=True, caption=caption, reply_markup=markup)
+        else:
+            send(self.db, owner, caption, markup["inline_keyboard"])
+        if self.share_page and self.welcome_video:
+            result = cached_video(self.welcome_video["video"], caption, markup, personal)
+            queue(self.db, "prepareShare", chat_id=owner, result=result, controls=controls)
+        else:
+            queue(self.db, "sendMessage", **share_controls(owner, controls))
 
     def group_offer(self, applicant, token, submit=False):
         self.offer(applicant, token, submit, legacy=False)

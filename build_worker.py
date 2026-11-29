@@ -16,6 +16,7 @@ MODULES = (
     "pluribus/matrix.py",
     "pluribus/network.py",
     "pluribus/storage.py",
+    "pluribus/sharing.py",
 )
 
 for filepath in MODULES:

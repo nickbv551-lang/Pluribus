@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Отправить ролик</title>
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <style>
+    :root { color-scheme: light dark; }
+    body { margin: 0; font: 16px/1.5 Roboto, system-ui, sans-serif; background: var(--tg-theme-bg-color, Canvas); color: var(--tg-theme-text-color, CanvasText); }
+    main { margin: 2rem auto; padding: 0 1.25rem; max-width: 27rem; }
+    h1 { font-size: 1.5rem; margin-bottom: .5rem; }
+    button { padding: .8rem 1.2rem; min-height: 44px; border: 0; border-radius: .75rem; font: inherit; font-weight: 600; color: var(--tg-theme-button-text-color, white); background: var(--tg-theme-button-color, #166951); cursor: pointer; }
+  </style>
+  <script defer src="./share.js"></script>
+</head>
+<body>
+  <main>
+    <h1>Отправить ролик</h1>
+    <p id="status" role="status">Открой сообщение в Telegram или перешли ролик стрелкой в чате с ботом.</p>
+    <button id="choose" type="button" hidden>Выбрать получателя</button>
+  </main>
+</body>
+</html>

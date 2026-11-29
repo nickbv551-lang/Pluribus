@@ -14,6 +14,7 @@ from workers import Blob, DurableObject, FormData, Response, WorkerEntrypoint
 from admin_auth import AUTH_SCHEMA, LOGIN_TTL, SESSION_TTL, AdminAuth
 from pluribus.admin_data import activity_filters, activity_page, migrate_welcome, save_welcome, welcome_settings
 from pluribus.bot import Bot, COMMANDS, fits, welcome_messages
+from pluribus.sharing import share_controls
 from pluribus.storage import SCHEMA, queue
 
 
@@ -442,7 +443,8 @@ class PluribusStore(DurableObject):
                 if changed:
                     queue(self.db, "setMyCommands", commands=COMMANDS)
             if inserted and not self.auth.telegram_update(update):
-                Bot(self.db, username, welcome_video=self.welcome_video()).handle_update(update)
+                Bot(self.db, username, welcome_video=self.welcome_video(),
+                    share_page=getattr(self.env, "SHARE_PAGE_URL", "")).handle_update(update)
 
         self.transaction(apply)
         await self.schedule_outbox()
@@ -473,6 +475,20 @@ class PluribusStore(DurableObject):
             await self.deliver_outbox()
             await self.schedule_outbox()
 
+    async def prepare_share(self, token, row, payload):
+        chat_id = payload["chat_id"]
+        try:
+            prepared = await telegram(token, "savePreparedInlineMessage", user_id=chat_id,
+                                      result=payload["result"], allow_user_chats=True,
+                                      allow_group_chats=True, allow_channel_chats=True)
+        except TelegramFailure as error:
+            if error.code not in {400, 403, 404}:
+                raise
+            prepared = None
+        controls = share_controls(chat_id, payload["controls"], self.env.SHARE_PAGE_URL, prepared)
+        self.db.execute("UPDATE outbox SET method='sendMessage', payload=? WHERE id=?",
+                        (json.dumps(controls, ensure_ascii=False), row["id"]))
+
     async def deliver_outbox(self):
         token = telegram_token(self.env)
         if not token:
@@ -491,7 +507,11 @@ class PluribusStore(DurableObject):
             if not row:
                 break
             try:
-                await telegram(token, row["method"], **json.loads(row["payload"]))
+                payload = json.loads(row["payload"])
+                if row["method"] == "prepareShare":
+                    await self.prepare_share(token, row, payload)
+                    continue
+                await telegram(token, row["method"], **payload)
             except TelegramFailure as error:
                 print(f"Outbox message {row['id']}: Telegram status {error.code}.")
                 if not error.code or error.code == 429 or error.code >= 500:

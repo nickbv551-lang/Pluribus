@@ -65,11 +65,11 @@ def welcome_messages(owner, welcome):
 
 
 class Bot:
-    def __init__(self, db, username, *, welcome_video=None):
+    def __init__(self, db, username, *, welcome_video=None, share_page=""):
         self.db = db
         self.username = username
         self.active = ActivePings(db)
-        self.network = Network(db, username)
+        self.network = Network(db, username, welcome_video, share_page)
         self.welcome_video = welcome_video
 
     def process_update(self, update):
@@ -142,7 +142,7 @@ class Bot:
         elif action == "network":
             self.network.menu(owner)
         elif action == "invite":
-            self.network.group_link(owner)
+            self.network.share_menu(owner)
         elif action == "join":
             self.network.offer(owner, arguments, submit=True, legacy=True)
         elif action == "net":
@@ -262,7 +262,7 @@ class Bot:
             send(
                 self.db, owner, "Пинг сохранён. Добавьте знакомого в круг и обновите список.",
                 [
-                    [button("Создать ссылку-приглашение", "invite")],
+                    [button("Пригласить", "invite")],
                     [button("Обновить список", f"audience:{token}:0")],
                     [button("Отменить", f"cancel:{token}")],
                 ],
