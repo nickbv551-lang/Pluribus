@@ -63,6 +63,92 @@ class BotTest(unittest.TestCase):
         self.click(1, "Добавить")
         return payload
 
+    def assert_home_screen(self, owner=1):
+        self.assertIn("Матрица намерений", self.outbox(owner)[-1][1]["text"])
+        self.assertIn("Создать пинг", [key["text"] for key in self.keys(owner)])
+
+    def test_back_and_home_from_circle_share_and_other_sections(self):
+        self.bot = Bot(self.db, "TestBot", welcome_video=INTRO_VIDEO)
+        self.update(message(1, "/start"))
+        paths = [
+            (["Мой круг", "Пригласить", "Пригласить в мой круг"], 3),
+            (["Мой круг", "Пригласить", "Поделиться ботом"], 3),
+            (["Мой круг", "Список"], 2),
+            (["Мой круг", "Близкие", "Выбрать близких"], 3),
+            (["Мой круг", "Заблокированные"], 2),
+            (["Мой круг", "Заявки в мой круг"], 2),
+            (["Поиск пингов", "Инф ↑ · 0"], 2),
+            (["Мои пинги"], 1),
+            (["Как это работает", "Мой первый пинг"], 2),
+        ]
+        for path, depth in paths:
+            with self.subTest(path=path):
+                for key in path:
+                    self.click(1, key)
+                before = len(self.outbox(1))
+                for _ in range(depth):
+                    self.assertIn("В главное меню", [key["text"] for key in self.keys(1)])
+                    self.click(1, "Назад")
+                self.assert_home_screen()
+                self.assertTrue(all(method == "sendMessage" for method, _ in self.outbox(1)[before:]))
+                for key in path:
+                    self.click(1, key)
+                self.click(1, "В главное меню")
+                self.assert_home_screen()
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM network_requests").fetchone()[0], 0)
+
+    def test_draft_back_retains_content_until_exit_and_stale_actions_cannot_publish(self):
+        self.update(message(1, "/browse"))
+        self.click(1, "Вне моего круга")
+        self.click(1, "Создать пинг")
+        self.assertEqual([k["text"] for k in self.keys(1)][-2:], ["Назад", "В главное меню"])
+        self.click(1, "B2 Отдать")
+        self.update(message(1, voice={"file_id": "draft-voice"}))
+        self.click(1, "Всем в боте")
+        old_publish = self.keys(1)[0]["callback_data"]
+        self.click(1, "Назад")
+        self.click(1, "Отправить сейчас")
+        self.click(1, "Назад")
+        self.click(1, "Назад")
+        self.assertIn("Сообщение уже добавлено", self.outbox(1)[-1][1]["text"])
+        self.click(1, "Назад")
+        self.click(1, "C2 Отдать")
+        self.click(1, "Продолжить")
+        self.assertEqual(self.db.execute("SELECT cell, content FROM drafts").fetchone()["content"], "draft-voice")
+        self.click(1, "Назад")
+        self.click(1, "Назад")
+        self.click(1, "Назад")
+        self.assertIn("✓ Вне моего круга", [k["text"] for k in self.keys(1)])
+        self.click(1, "Назад")
+        self.assert_home_screen()
+        self.assertFalse(self.db.execute("SELECT 1 FROM drafts").fetchone())
+        self.update(callback(1, old_publish))
+        self.assertFalse(self.db.execute("SELECT 1 FROM pings").fetchone())
+        self.update(message(1, "/menu"))
+        self.assert_home_screen()
+        self.click(1, "Создать пинг")
+        self.click(1, "A1 Взять")
+        self.click(1, "В главное меню")
+        self.assert_home_screen()
+        self.assertFalse(self.db.execute("SELECT 1 FROM drafts").fetchone())
+
+    def test_back_from_media_result_restores_search_filters(self):
+        self.connect(2)
+        self.publish_active(1, "B2 Отдать", voice={"file_id": "my-voice"})
+        self.publish_active(2, "B1 Взять", text="Готов слушать")
+        self.update(message(2, "/browse"))
+        self.click(2, "Подходят мне")
+        self.click(2, "Инф ↑ · 1")
+        result = self.keys(2)[0]["text"]
+        self.click(2, result)
+        self.assertEqual(self.outbox(2)[-1][0], "sendVoice")
+        self.click(2, "Назад")
+        self.assertEqual(self.keys(2)[0]["text"], result)
+        self.click(2, "Назад")
+        self.assertIn("✓ Подходят мне", [key["text"] for key in self.keys(2)])
+        self.click(2, "Назад")
+        self.assert_home_screen(2)
+
     def test_greeting_shows_three_by_three_matrix(self):
         self.update(message(2, "/start"))
         _, payload = self.outbox(2)[-1]
@@ -160,7 +246,7 @@ class BotTest(unittest.TestCase):
     def create_ping(self, recipient=None, cell="B1 Взять", **content):
         self.update(message(1, "/ping"))
         _, matrix = self.outbox(1)[-1]
-        self.assertEqual([len(row) for row in matrix["reply_markup"]["inline_keyboard"]], [3, 3, 3, 1])
+        self.assertEqual([len(row) for row in matrix["reply_markup"]["inline_keyboard"]], [3, 3, 3, 2])
         self.click(1, cell)
         self.update(message(1, **content))
         self.click(1, "Отправить сейчас")
@@ -383,7 +469,7 @@ class BotTest(unittest.TestCase):
         self.click(1, "Подходят мне")
         self.assertIn("Рес ✦ · 0", [k["text"] for k in self.keys(1)])
         self.click(1, "Инф ↑ · 1")
-        self.assertEqual(len(self.keys(1)), 2)
+        self.assertEqual(len(self.keys(1)), 3)
         self.click(1, "Посмотреть · ⭐ Участник 2 (@user2) · №1")
         self.assertIn("от ⭐ Участник 2", self.outbox(1)[-1][1]["text"])
         self.update(message(1, "/network"))
@@ -602,9 +688,9 @@ class BotTest(unittest.TestCase):
         for key in ("Рес ↓ · 0", "● Инф ↓ · 0", "Инф ↑ · 7", "● Сост ✦ · 1"):
             self.assertIn(key, labels)
         self.click(2, "Инф ↑ · 7")
-        self.assertEqual(len([k for k in self.keys(2) if k["callback_data"].startswith("view:")]), 6)
+        self.assertEqual(len([k for k in self.keys(2) if k["callback_data"].startswith("open:")]), 6)
         self.click(2, "Ещё пинги")
-        self.assertEqual(self.keys(2)[0]["callback_data"], "view:5")
+        self.assertTrue(self.keys(2)[0]["callback_data"].startswith("open:5:fit:B2:"))
         author_messages = len(self.outbox(1))
         self.click(2, self.keys(2)[0]["text"])
         self.click(2, "Отказаться")
@@ -649,11 +735,11 @@ class BotTest(unittest.TestCase):
         from pluribus.admin_data import DEFAULT_WELCOME, migrate_welcome
 
         self.update(message(2, "/help"))
-        sections = self.keys(2)[:-1]
+        sections = self.keys(2)[:-2]
         for section in sections:
             self.click(2, section["text"])
             self.assertIn(section["text"], self.outbox(2)[-1][1]["text"])
-            self.click(2, "К инструкции")
+            self.click(2, "Назад")
         self.assertEqual(len(sections), 4)
         with self.db:
             self.db.execute("DELETE FROM app_migrations")

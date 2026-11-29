@@ -2,7 +2,7 @@ import secrets
 import time
 
 from .admin_data import log_activity
-from .matrix import button, chat_button, label, marked_label
+from .matrix import button, chat_button, label, marked_label, navigation_row
 from .sharing import INVITE, POST, cached_video, share_controls
 from .storage import queue, send
 
@@ -39,7 +39,7 @@ class Network:
             removed = self.db.execute("DELETE FROM group_invites WHERE owner = ? AND token = ? RETURNING owner",
                                       (owner, value)).fetchone()
             text = "Ссылка закрыта. Уже поданные заявки ждут твоего решения." if removed else "Эта ссылка уже закрыта."
-            send(self.db, owner, text, [[button("Мой круг", "network")]])
+            send(self.db, owner, text, back="net:share")
         elif action == "ask":
             self.group_offer(owner, value, submit=True)
         elif action in {"list", "favorites", "people", "blocked", "requests"} and (not value or self.valid_number(value)):
@@ -47,7 +47,13 @@ class Network:
                 self.people(owner, int(value or 0), action)
             else:
                 self.requests(owner, int(value or 0))
-        elif action in {"card", "remove", "removeok", "ban", "banok", "unban"} and self.valid_number(value):
+        elif action == "card":
+            peer, _, context = value.partition(":")
+            section, _, offset = context.partition(":")
+            if self.valid_number(peer):
+                parent = f"net:{section}:{offset}" if section in {"list", "favorites", "blocked"} and self.valid_number(offset) else "net:list"
+                self.relationship(owner, int(peer), action, parent)
+        elif action in {"remove", "removeok", "ban", "banok", "unban"} and self.valid_number(value):
             self.relationship(owner, int(value), action)
         elif action in {"yesmeet", "nomeet", "addmeet"} and self.valid_number(value):
             self.meeting_action(owner, int(value), action)
@@ -81,25 +87,25 @@ class Network:
                                  (owner, PAGE_SIZE + 1, offset)).fetchall()
         rows = []
         for person in people[:PAGE_SIZE]:
-            target = f'net:card:{person["id"]}'
+            target = f'net:card:{person["id"]}:{section}:{offset}'
             if section == "people":
                 action = "unstar" if person["starred"] else "star"
                 target = f'net:{action}:{person["id"]}:{offset}'
             rows.append([button(marked_label(person, person["starred"]), target)])
         nav = []
         if offset:
-            nav.append(button("‹ Назад", f"net:{section}:{max(0, offset - PAGE_SIZE)}"))
+            nav.append(button("‹ Предыдущая страница", f"net:{section}:{max(0, offset - PAGE_SIZE)}"))
         if len(people) > PAGE_SIZE:
             nav.append(button("Дальше ›", f"net:{section}:{offset + PAGE_SIZE}"))
         if nav:
             rows.append(nav)
         if section == "favorites":
             rows.append([button("Выбрать близких", "net:people")])
-        rows.append([button("Мой круг", "network")])
+        parent = "net:favorites" if section == "people" else "network"
         prompt = "Нажми на имя." if len(people) else "Пока никого нет."
         if section == "people" and len(people):
             prompt = "Нажми на имя, чтобы поставить или снять личную ⭐."
-        send(self.db, owner, titles[section] + "\n\n" + prompt, rows)
+        send(self.db, owner, titles[section] + "\n\n" + prompt, rows, back=parent)
 
     def blocked(self, owner, peer):
         return self.db.execute("SELECT 1 FROM blocks WHERE (owner=? AND peer=?) OR (owner=? AND peer=?)",
@@ -108,7 +114,7 @@ class Network:
     def connected(self, owner, peer):
         return self.db.execute("SELECT 1 FROM contacts WHERE user_id=? AND peer_id=?", (owner, peer)).fetchone() is not None
 
-    def relationship(self, owner, peer, action):
+    def relationship(self, owner, peer, action, parent="net:list"):
         if owner == peer:
             return
         mine = self.db.execute("SELECT 1 FROM blocks WHERE owner=? AND peer=?", (owner, peer)).fetchone()
@@ -118,7 +124,7 @@ class Network:
             return
         if mine:
             person = self.db.execute("SELECT * FROM users WHERE id=?", (peer,)).fetchone()
-            send(self.db, owner, label(person), [[button("Разблокировать", f"net:unban:{peer}")]])
+            send(self.db, owner, label(person), [[button("Разблокировать", f"net:unban:{peer}")]], back=parent if parent.startswith("net:blocked") else "net:blocked")
             return
         if self.blocked(owner, peer):
             send(self.db, owner, "Карточка недоступна.")
@@ -141,17 +147,17 @@ class Network:
             consequence = ("Вы больше не сможете видеть пинги друг друга или отправлять заявки."
                            if action == "ban" else "Связь и личные звёзды исчезнут у обоих. Публичные пинги останутся доступны.")
             send(self.db, owner, f"{verb} — {label(person)}? {consequence}",
-                 [[button(verb, f"net:{action}ok:{peer}"), button("Оставить", f"net:card:{peer}")]])
+                 [[button(verb, f"net:{action}ok:{peer}")]], back=f"net:card:{peer}")
         elif action in {"removeok", "banok"}:
             if action == "removeok" and not connected:
                 return
             if action == "banok":
                 self.db.execute("INSERT OR IGNORE INTO blocks VALUES (?,?)", (owner, peer))
             self.disconnect(owner, peer)
-            rows = [[button("Мой круг", "network")]]
+            rows = []
             if action == "removeok":
                 rows.insert(0, [button("Заблокировать", f"net:ban:{peer}")])
-            send(self.db, owner, "Связь удалена." if action == "removeok" else "Пользователь заблокирован.", rows)
+            send(self.db, owner, "Связь удалена." if action == "removeok" else "Пользователь заблокирован.", rows, back="network")
         else:
             rows = []
             if connected:
@@ -159,8 +165,8 @@ class Network:
                 rows.extend([[chat_button(person)], [button("Убрать из близких" if starred else "Добавить в близкие",
                              f'net:{"unstar" if starred else "star"}:{peer}:0')],
                              [button("Удалить из моего круга", f"net:remove:{peer}")]])
-            rows.extend([[button("Заблокировать", f"net:ban:{peer}")], [button("Мой круг", "network")]])
-            send(self.db, owner, label(person), rows)
+            rows.append([button("Заблокировать", f"net:ban:{peer}")])
+            send(self.db, owner, label(person), rows, back=parent)
 
     def disconnect(self, owner, peer):
         pair = (owner, peer, peer, owner)
@@ -181,7 +187,7 @@ class Network:
         send(self.db, owner, "Что отправить?", [
             [button("Пригласить в мой круг", "net:group")],
             [button("Поделиться ботом", "net:post")],
-        ])
+        ], back="network")
 
     def share_card(self, owner, personal):
         url = f"https://t.me/{self.username}"
@@ -191,14 +197,14 @@ class Network:
             token = self.db.execute("SELECT token FROM group_invites WHERE owner = ?", (owner,)).fetchone()["token"]
             url += f"?start=group_{token}"
             controls = [[button("Закрыть ссылку", f"net:revoke:{token}")], [button("Заявки в мой круг", "net:requests")]]
-        controls.append([button("Назад", "net:share")])
+        controls.append(navigation_row("net:share"))
         caption = (INVITE if personal else POST) + "\n\n" + url
         markup = {"inline_keyboard": [[{"text": "Попроситься в круг" if personal else "Открыть бота", "url": url}]]}
         if self.welcome_video:
             queue(self.db, "sendVideo", chat_id=owner, **self.welcome_video,
                   supports_streaming=True, caption=caption, reply_markup=markup)
         else:
-            send(self.db, owner, caption, markup["inline_keyboard"])
+            send(self.db, owner, caption, markup["inline_keyboard"], back=None)
         if self.share_page and self.welcome_video:
             result = cached_video(self.welcome_video["video"], caption, markup, personal)
             queue(self.db, "prepareShare", chat_id=owner, result=result, controls=controls)
@@ -254,8 +260,7 @@ class Network:
         rows = [[button(label(row), f'net:review:{row["id"]}')] for row in found[:PAGE_SIZE]]
         if len(found) > PAGE_SIZE:
             rows.append([button("Ещё заявки", f'net:requests:{found[PAGE_SIZE - 1]["id"]}')])
-        rows.append([button("Мой круг", "network")])
-        send(self.db, owner, "Заявки в твой круг. Выбери имя." if found else "Открытых заявок пока нет.", rows)
+        send(self.db, owner, "Заявки в твой круг. Выбери имя." if found else "Открытых заявок пока нет.", rows, back="network")
 
     def review(self, owner, request_id, action):
         person = self.db.execute("""
@@ -268,10 +273,10 @@ class Network:
             send(self.db, owner, f'{label(person)} хочет добавиться в твой круг.', [
                 [button("Добавить", f"net:approve:{request_id}"), button("Пропустить", f"net:skip:{request_id}")],
                 [button("Заблокировать", f'net:ban:{person["id"]}')],
-            ], peer=person["id"])
+            ], peer=person["id"], back="net:requests")
         elif action == "skip":
             self.db.execute("UPDATE network_requests SET status = 'skipped' WHERE id = ?", (request_id,))
-            send(self.db, owner, "Заявка пропущена.", [[button("Заявки в мой круг", "net:requests")]])
+            send(self.db, owner, "Заявка пропущена.", back="net:requests")
         else:
             inviter = self.db.execute("SELECT * FROM users WHERE id = ?", (owner,)).fetchone()
             self.connect(person["id"], inviter)

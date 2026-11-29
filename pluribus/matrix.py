@@ -16,6 +16,10 @@ def button(text, data):
     return {"text": text, "callback_data": data}
 
 
+def navigation_row(parent="menu"):
+    return [button("Назад", parent), button("В главное меню", "menu")]
+
+
 def label(person):
     suffix = f' (@{person["username"]})' if person["username"] else ""
     return f'{person["name"]}{suffix}'

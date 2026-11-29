@@ -6,6 +6,10 @@ const choose = document.getElementById("choose");
 const status = document.getElementById("status");
 
 app?.ready();
+if (app?.BackButton && app.isVersionAtLeast("6.1")) {
+  app.BackButton.onClick(() => app.close());
+  app.BackButton.show();
+}
 
 if (id && until * 1000 <= Date.now()) {
   status.textContent = "Время отправки истекло. Открой «Пригласить» ещё раз или перешли ролик из чата с ботом.";

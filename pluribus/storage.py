@@ -5,6 +5,8 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from .matrix import navigation_row
+
 if TYPE_CHECKING:
     import sqlite3
 
@@ -71,6 +73,11 @@ CREATE TABLE IF NOT EXISTS drafts (
     kind TEXT,
     content TEXT,
     caption TEXT
+);
+
+CREATE TABLE IF NOT EXISTS draft_parents (
+    owner INTEGER PRIMARY KEY REFERENCES drafts(owner) ON DELETE CASCADE,
+    screen TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS pings (
@@ -195,8 +202,10 @@ def queue(db: sqlite3.Connection, method: str, *, peer=None, **payload) -> None:
         db.execute("INSERT INTO outbox_pairs VALUES (?,?,?)", (inserted["id"], *pair))
 
 
-def message_payload(chat_id: int, text: str, buttons=None, *, parse_mode: str | None = None) -> dict:
+def message_payload(chat_id: int, text: str, buttons=None, *, parse_mode: str | None = None, back=None) -> dict:
     payload = {"chat_id": chat_id, "text": text, "link_preview_options": {"is_disabled": True}}
+    if back is not None:
+        buttons = [*(buttons or []), navigation_row(back)]
     if buttons:
         payload["reply_markup"] = {"inline_keyboard": buttons}
     if parse_mode:
@@ -204,8 +213,8 @@ def message_payload(chat_id: int, text: str, buttons=None, *, parse_mode: str | 
     return payload
 
 
-def send(db: sqlite3.Connection, chat_id: int, text: str, buttons=None, *, peer=None, parse_mode: str | None = None) -> None:
-    queue(db, "sendMessage", peer=peer, **message_payload(chat_id, text, buttons, parse_mode=parse_mode))
+def send(db: sqlite3.Connection, chat_id: int, text: str, buttons=None, *, peer=None, parse_mode: str | None = None, back="menu") -> None:
+    queue(db, "sendMessage", peer=peer, **message_payload(chat_id, text, buttons, parse_mode=parse_mode, back=back))
 
 
 def remember_update(db: sqlite3.Connection, update_id: int) -> None:

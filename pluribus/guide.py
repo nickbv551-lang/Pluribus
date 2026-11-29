@@ -58,9 +58,7 @@ GUIDE = {
 def show_guide(db, owner, topic=""):
     if topic in GUIDE:
         title, text = GUIDE[topic]
-        rows = [[button("К инструкции", "help"), button("В меню", "menu")]]
-        send(db, owner, f"{title}\n\n{text}", rows)
+        send(db, owner, f"{title}\n\n{text}", back="help")
         return
     rows = [[button(title, f"help:{key}")] for key, (title, _) in GUIDE.items()]
-    rows.append([button("В меню", "menu")])
     send(db, owner, "Как это работает\n\nМожно начать с первого пинга или сразу открыть нужный раздел.", rows)

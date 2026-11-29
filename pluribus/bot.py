@@ -2,9 +2,9 @@ import secrets
 from html import escape
 
 from .admin_data import log_activity, welcome_settings
-from .active import ActivePings, duration_buttons
+from .active import MODES, ActivePings, duration_buttons, number
 from .guide import show_guide
-from .matrix import ACTIONS, CELLS, MATRIX, MATRIX_LABELS, button, chat_button, label, ping_heading, response_buttons
+from .matrix import ACTIONS, CELLS, MATRIX, MATRIX_LABELS, button, chat_button, label, navigation_row, ping_heading, response_buttons
 from .network import Network
 from .storage import last_update, message_payload, queue, remember_update, send
 
@@ -18,6 +18,7 @@ CONTACT_PAGE_SIZE = 6
 
 COMMANDS = [
     {"command": "start", "description": "Открыть меню Pluribus"},
+    {"command": "menu", "description": "Главное меню"},
     {"command": "ping", "description": "Создать пинг"},
     {"command": "browse", "description": "Поиск пингов"},
     {"command": "mine", "description": "Мои активные пинги"},
@@ -104,9 +105,8 @@ class Bot:
             self.active.mine(owner)
         elif command == "/help":
             show_guide(self.db, owner)
-        elif command == "/cancel":
-            self.clear_drafts(owner)
-            send(self.db, owner, "Действие отменено. Чтобы открыть меню, нажмите /start.")
+        elif command in {"/menu", "/cancel"}:
+            self.home(owner)
         elif self.db.execute("SELECT 1 FROM reply_drafts WHERE owner = ?", (owner,)).fetchone():
             self.send_clarification(owner, text)
         else:
@@ -127,7 +127,7 @@ class Bot:
     def callback(self, owner, data):
         action, _, arguments = data.partition(":")
         if action == "new":
-            self.start_ping(owner)
+            self.start_ping(owner, arguments)
         elif action == "network":
             self.network.menu(owner)
         elif action == "invite":
@@ -137,12 +137,17 @@ class Bot:
         elif action == "net":
             self.network.navigate(owner, arguments)
         elif action == "menu":
-            self.menu(owner)
+            self.home(owner)
         elif action == "help":
             show_guide(self.db, owner, arguments)
+        elif action == "open":
+            ping, _, listing = arguments.partition(":")
+            parts = listing.split(":")
+            if number(ping) and len(parts) == 3 and parts[0] in MODES and parts[1] in CELLS and number(parts[2]):
+                self.respond(owner, int(ping), "view", back=f"results:{listing}")
         elif action in {"browse", "results", "mine", "manage", "term", "close"}:
             self.active.navigate(owner, action, arguments)
-        elif action in {"cell", "audience", "send", "cancel", "mode", "duration", "publish", "public"}:
+        elif action in {"cell", "pick", "compose", "replace", "audience", "send", "cancel", "mode", "duration", "publish", "public"}:
             token, _, value = arguments.partition(":")
             self.edit_draft(owner, action, token, value)
         elif (action == "view" or action in RESPONSES) and arguments.isascii() and arguments.isdecimal():
@@ -151,6 +156,10 @@ class Bot:
             ping_id, _, recipient = arguments.partition(":")
             if all(value.isascii() and value.isdecimal() for value in (ping_id, recipient)):
                 self.start_clarification(owner, int(ping_id), int(recipient))
+
+    def home(self, owner):
+        self.clear_drafts(owner)
+        self.menu(owner)
 
     def menu(self, owner):
         for method, payload in welcome_messages(owner, welcome_settings(self.db)):
@@ -172,37 +181,68 @@ class Bot:
         self.db.execute("DELETE FROM drafts WHERE owner = ?", (owner,))
         self.db.execute("DELETE FROM reply_drafts WHERE owner = ?", (owner,))
 
-    def start_ping(self, owner):
+    def start_ping(self, owner, parent=""):
         self.clear_drafts(owner)
         token = secrets.token_urlsafe(9)
         self.db.execute("INSERT INTO drafts (owner, token) VALUES (?, ?)", (owner, token))
+        if parent == "mine" or (parent.startswith("browse:") and parent.removeprefix("browse:") in MODES):
+            self.db.execute("INSERT INTO draft_parents VALUES (?,?)", (owner, parent))
+        self.choose_cell(owner, token)
+
+    def choose_cell(self, owner, token):
         rows = [
             [button(f"{row}{column} {action}", f"cell:{token}:{row}{column}")
              for column, action in enumerate(ACTIONS, 1)]
             for row, _ in MATRIX
         ]
-        rows.append([button("Отменить", f"cancel:{token}")])
         send(
             self.db, owner,
             "Выберите одно намерение.\n\nA — ресурс\nB — информация\nC — состояние",
-            rows,
+            rows, back=f"cancel:{token}",
         )
+
+    def compose(self, owner, draft):
+        token = draft["token"]
+        rows = []
+        prompt = "Отправьте текст, голосовое или видео."
+        if draft["kind"]:
+            prompt = "Сообщение уже добавлено. Можно продолжить с ним или заменить его."
+            rows = [[button("Продолжить", f"mode:{token}"), button("Заменить сообщение", f"replace:{token}")]]
+        send(self.db, owner, f'{draft["cell"]} · {CELLS[draft["cell"]]}\n\n{prompt}', rows, back=f"pick:{token}")
 
     def edit_draft(self, owner, action, token, value):
         draft = self.db.execute(
             "SELECT * FROM drafts WHERE owner = ? AND token = ?", (owner, token),
         ).fetchone()
-        if not draft:
+        if action == "cancel":
+            parent = None
+            if draft:
+                parent = self.db.execute("SELECT screen FROM draft_parents WHERE owner=?", (owner,)).fetchone()
+                self.db.execute("DELETE FROM drafts WHERE owner = ?", (owner,))
+            if parent:
+                self.callback(owner, parent["screen"])
+            else:
+                self.menu(owner)
+        elif not draft:
             send(self.db, owner, "Этот черновик уже закрыт. Новый пинг можно создать через /ping.")
-        elif action == "cancel":
-            self.db.execute("DELETE FROM drafts WHERE owner = ?", (owner,))
-            send(self.db, owner, "Пинг отменён. Чтобы начать заново, нажмите /ping.")
-        elif action == "cell" and not draft["cell"] and value in CELLS:
-            self.db.execute("UPDATE drafts SET cell = ? WHERE owner = ?", (value, owner))
-            send(self.db, owner, f"{value} · {CELLS[value]}\n\nОтправьте текст, голосовое или видео.")
+        elif action == "pick":
+            self.choose_cell(owner, token)
+        elif action == "cell" and value in CELLS:
+            # Rotate the token so older send buttons cannot submit a reclassified draft.
+            new_token = secrets.token_urlsafe(9)
+            updated = self.db.execute("UPDATE drafts SET cell=?, token=? WHERE owner=? RETURNING *",
+                                      (value, new_token, owner)).fetchone()
+            self.compose(owner, updated)
+        elif action == "compose" and draft["cell"]:
+            self.compose(owner, draft)
+        elif action == "replace" and draft["cell"]:
+            new_token = secrets.token_urlsafe(9)
+            updated = self.db.execute("UPDATE drafts SET kind=NULL, content=NULL, caption=NULL, token=? "
+                                      "WHERE owner=? RETURNING *", (new_token, owner)).fetchone()
+            self.compose(owner, updated)
         elif action == "duration" and draft["kind"]:
             send(self.db, owner, "На сколько оставить пинг активным? Обычно — на 3 часа.",
-                 duration_buttons(f'{"public" if value == "public" else "publish"}:{token}') + [[button("Назад", f"mode:{token}")]])
+                 duration_buttons(f'{"public" if value == "public" else "publish"}:{token}'), back=f"mode:{token}")
         elif action in {"publish", "public"} and draft["kind"]:
             self.active.publish(owner, draft, value, public=action == "public")
         elif action == "mode" and draft["kind"]:
@@ -241,8 +281,7 @@ class Bot:
             [button("Отправить сейчас", f"audience:{token}:0")],
             [button("Только моему кругу", f"duration:{token}")],
             [button("Всем в боте", f"duration:{token}:public")],
-            [button("Отменить", f"cancel:{token}")],
-        ])
+        ], back=f"compose:{token}")
 
     def show_audience(self, owner, draft, page=0):
         token = draft["token"]
@@ -253,8 +292,7 @@ class Bot:
                 [
                     [button("Пригласить", "invite")],
                     [button("Обновить список", f"audience:{token}:0")],
-                    [button("Отменить", f"cancel:{token}")],
-                ],
+                ], back=f"mode:{token}",
             )
             return
 
@@ -268,13 +306,12 @@ class Bot:
         )
         navigation = []
         if page > 0:
-            navigation.append(button("‹ Назад", f"audience:{token}:{page - 1}"))
+            navigation.append(button("‹ Предыдущая страница", f"audience:{token}:{page - 1}"))
         if page < end_page:
             navigation.append(button("Далее ›", f"audience:{token}:{page + 1}"))
         if navigation:
             rows.append(navigation)
-        rows.append([button("Отменить", f"cancel:{token}")])
-        send(self.db, owner, "Кому отправить пинг? Нажатие сразу отправит его выбранной аудитории.", rows)
+        send(self.db, owner, "Кому отправить пинг? Нажатие сразу отправит его выбранной аудитории.", rows, back=f"mode:{token}")
 
     def publish(self, owner, draft, audience):
         if audience == "network":
@@ -306,7 +343,7 @@ class Bot:
         self.db.execute("DELETE FROM drafts WHERE owner = ?", (owner,))
         send(self.db, owner, f"Пинг №{ping_id} поставлен в очередь. Получателей: {len(recipients)}.")
 
-    def queue_ping(self, recipient, ping, heading, buttons):
+    def queue_ping(self, recipient, ping, heading, buttons, back):
         media = ping["kind"]
         content = ping["content"] if media == "text" else ping["caption"]
         combined = f"{heading}\n\n{content}" if content else heading
@@ -314,15 +351,15 @@ class Bot:
             send(self.db, recipient, heading, peer=ping["id"])
             combined = content
         if media == "text":
-            send(self.db, recipient, combined, buttons, peer=ping["id"])
+            send(self.db, recipient, combined, buttons, peer=ping["id"], back=back)
         else:
             queue(
                 self.db, {"voice": "sendVoice", "video": "sendVideo"}[media],
                 chat_id=recipient, peer=ping["id"], **{media: ping["content"]}, caption=combined,
-                reply_markup={"inline_keyboard": buttons},
+                reply_markup={"inline_keyboard": [*buttons, navigation_row(back)]},
             )
 
-    def respond(self, recipient, ping_id, action):
+    def respond(self, recipient, ping_id, action, back="menu"):
         active = self.active.is_published(ping_id)
         if active and not self.active.prepare_response(recipient, ping_id, action):
             return
@@ -365,7 +402,7 @@ class Bot:
                     buttons[0][0] = button("Откликнуться", f"accept:{ping_id}")
                 if not connected:
                     buttons.append([button("Заблокировать", f'net:ban:{sender["id"]}')])
-                self.queue_ping(recipient, sender, heading, buttons)
+                self.queue_ping(recipient, sender, heading, buttons, back)
                 if not sender["viewed"]:
                     log_activity(self.db, recipient, "viewed", ping_id)
             elif sender["viewed"]:
@@ -428,7 +465,7 @@ class Bot:
             """,
             (owner, ping_id, recipient),
         )
-        send(self.db, owner, f"Напишите подробности к пингу №{ping_id} одним сообщением. Отмена — /cancel.")
+        send(self.db, owner, f"Напишите подробности к пингу №{ping_id} одним сообщением. Чтобы выйти, нажмите «В главное меню».")
 
     def send_clarification(self, owner, text):
         reply = self.db.execute("SELECT * FROM reply_drafts WHERE owner = ?", (owner,)).fetchone()

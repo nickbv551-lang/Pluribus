@@ -59,7 +59,7 @@ def active_notice(db, chat_id, ping_id):
                        (chat_id, now, complementary_cell(sender["cell"]))).fetchone()
     if match:
         text += "\nПодходит к твоему активному намерению."
-    return message_payload(chat_id, text, response_buttons(ping_id, preview=True))
+    return message_payload(chat_id, text, response_buttons(ping_id, preview=True), back="menu")
 
 
 def duration_buttons(prefix):
@@ -127,7 +127,7 @@ class ActivePings:
         visible = self.db.execute("SELECT p.id " + NETWORK + " AND p.id = ?",
                                   (viewer, int(time.time()), ping_id)).fetchone()
         if not visible:
-            send(self.db, viewer, "Этот пинг больше недоступен.", [[button("К матрице", "browse:all")]])
+            send(self.db, viewer, "Этот пинг больше недоступен.", back="browse:all")
             return False
         if action in {"view", "decline"}:
             self.db.execute("INSERT OR IGNORE INTO deliveries (ping_id, recipient) VALUES (?, ?)", (ping_id, viewer))
@@ -177,7 +177,7 @@ class ActivePings:
         rows.append([button(("✓ " if circle == key else "") + title, f"browse:{base}{scope}")
                      for key, title, scope in (("", "Мой круг", ""), ("close", "Близкие", "_close"),
                                                ("out", "Вне моего круга", "_out"))])
-        rows.extend([[button("Мои пинги", "mine"), button("Создать пинг", "new")],
+        rows.extend([[button("Мои пинги", "mine"), button("Создать пинг", f"new:browse:{mode}")],
                      [button("Управление кругом", "network"), button("Как это работает", "help")]])
         body = ("Поиск пингов\n\n↓ взять · ↑ отдать · ✦ создать вместе\n"
                 "● — твоё намерение. Число — сколько пингов можно посмотреть. Нажми на ячейку.")
@@ -201,13 +201,12 @@ class ActivePings:
             args.append(cursor)
         found = self.db.execute("SELECT p.id, u.name, u.username, f.peer_id IS NOT NULL AS starred " + query + " ORDER BY p.id DESC LIMIT ?",
                                 (*args, PAGE_SIZE + 1)).fetchall()
-        rows = [[button(f'Посмотреть · {marked_label(row, row["starred"])} · №{row["id"]}', f'view:{row["id"]}')]
+        rows = [[button(f'Посмотреть · {marked_label(row, row["starred"])} · №{row["id"]}', f'open:{row["id"]}:{mode}:{cell}:{cursor}')]
                 for row in found[:PAGE_SIZE]]
         if len(found) > PAGE_SIZE:
             rows.append([button("Ещё пинги", f'results:{mode}:{cell}:{found[PAGE_SIZE - 1]["id"]}')])
-        rows.append([button("К матрице", f"browse:{mode}")])
         prompt = "Выбери, чей пинг посмотреть." if found else "Доступных пингов в этой ячейке пока нет."
-        send(self.db, viewer, f"{cell} · {CELLS[cell]}\n\n{prompt}", rows)
+        send(self.db, viewer, f"{cell} · {CELLS[cell]}\n\n{prompt}", rows, back=f"browse:{mode}")
 
     def mine(self, owner, cursor=0):
         now = int(time.time())
@@ -221,25 +220,24 @@ class ActivePings:
                         f'manage:{row["id"]}')] for row in found[:PAGE_SIZE]]
         if len(found) > PAGE_SIZE:
             rows.append([button("Ещё пинги", f'mine:{found[PAGE_SIZE - 1]["id"]}')])
-        rows.extend([[button("Создать пинг", "new"), button("Поиск пингов", "browse:all")]])
+        rows.extend([[button("Создать пинг", "new:mine"), button("Поиск пингов", "browse:all")]])
         prompt = "Выбери пинг, чтобы поменять срок или закрыть его." if found else "Здесь пока нет активных пингов."
         send(self.db, owner, f"Мои пинги\n\n{prompt}", rows)
 
     def manage(self, owner, ping_id, hours=None, close=False):
         now = int(time.time())
         row = self.db.execute("SELECT p.cell, a.expires_at " + OWN + " AND p.id = ?", (owner, now, ping_id)).fetchone()
-        back = [[button("Мои пинги", "mine")]]
         if not row:
-            send(self.db, owner, "Этот пинг недоступен.", back)
+            send(self.db, owner, "Этот пинг недоступен.", back="mine")
         elif close:
             self.db.execute("UPDATE active_pings SET closed = 1 WHERE ping_id = ?", (ping_id,))
             log_activity(self.db, owner, "closed", ping_id)
-            send(self.db, owner, f"Пинг №{ping_id} закрыт.", back)
+            send(self.db, owner, f"Пинг №{ping_id} закрыт.", back="mine")
         else:
             expiry = row["expires_at"]
             if hours is not None:
                 expiry = expires_at(hours)
                 self.db.execute("UPDATE active_pings SET expires_at = ? WHERE ping_id = ?", (expiry, ping_id))
-            rows = duration_buttons(f"term:{ping_id}") + [[button("Закрыть пинг", f"close:{ping_id}")]] + back
+            rows = duration_buttons(f"term:{ping_id}") + [[button("Закрыть пинг", f"close:{ping_id}")]]
             send(self.db, owner, f'Пинг №{ping_id} · {CELLS[row["cell"]]}\nДействует {time_left(expiry, now)}.\n\n'
-                 "Новый срок отсчитывается с момента выбора.", rows)
+                 "Новый срок отсчитывается с момента выбора.", rows, back="mine")
