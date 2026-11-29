@@ -1,0 +1,316 @@
+import asyncio
+import hashlib
+import hmac
+import json
+import re
+import time
+from urllib.parse import urlsplit
+
+from js import AbortSignal, Object, fetch
+from pyodide.ffi import create_proxy, to_js
+from workers import DurableObject, Response, WorkerEntrypoint
+
+from pluribus.bot import Bot, COMMANDS
+from pluribus.storage import SCHEMA
+
+
+HOURS_48 = 48 * 3600
+
+
+class Cursor:
+    def __init__(self, cursor):
+        self.cursor = cursor
+
+    def fetchone(self):
+        rows = self.cursor.next()
+        return None if rows.done else rows.value
+
+    def fetchall(self):
+        return self.cursor.toArray()
+
+
+class Database:
+    def __init__(self, sql):
+        self.sql = sql
+
+    def execute(self, query, params=()):
+        return Cursor(self.sql.exec(query, *params))
+
+
+class TelegramFailure(Exception):
+    def __init__(self, code=0, retry_after=0):
+        self.code = code
+        self.retry_after = retry_after
+
+
+def admin_key(env):
+    key = getattr(env, "PLURIBUS_ADMIN_KEY", "") or ""
+    return key if re.fullmatch(r"[A-Za-z0-9_-]{32,128}", key) else ""
+
+
+def telegram_token(env):
+    token = getattr(env, "TELEGRAM_BOT_TOKEN", "") or ""
+    return token if re.fullmatch(r"[0-9]+:[A-Za-z0-9_-]+", token) else ""
+
+
+def webhook_secret(token):
+    return hmac.new(token.encode(), b"pluribus-telegram-webhook", hashlib.sha256).hexdigest()
+
+
+def matches(actual, expected):
+    return hmac.compare_digest(actual.encode(), expected.encode())
+
+
+async def telegram(token, method, **payload):
+    try:
+        response = await fetch(
+            f"https://api.telegram.org/bot{token}/{method}",
+            to_js(
+                {
+                    "method": "POST",
+                    "headers": {"Content-Type": "application/json"},
+                    "body": json.dumps(payload, ensure_ascii=False),
+                    "signal": AbortSignal.timeout(7000),
+                },
+                dict_converter=Object.fromEntries,
+            ),
+        )
+        data = (await response.json()).to_py()
+    except Exception:
+        raise TelegramFailure() from None
+    if not data.get("ok"):
+        raise TelegramFailure(
+            data.get("error_code", response.status), data.get("parameters", {}).get("retry_after", 0),
+        )
+    return data["result"]
+
+
+def json_reply(data, status=200, headers=None):
+    return Response.json(data, status=status, headers={"Cache-Control": "no-store", **(headers or {})})
+
+
+class Default(WorkerEntrypoint):
+    async def fetch(self, request):
+        url = urlsplit(request.url)
+        method = request.method
+        if url.path == "/healthz" and method == "GET":
+            return json_reply({"ok": True})
+
+        if url.path == "/telegram" and method == "POST":
+            token = telegram_token(self.env)
+            provided = request.headers.get("X-Telegram-Bot-Api-Secret-Token") or ""
+            if not token or not matches(provided, webhook_secret(token)):
+                return json_reply({"error": "Forbidden"}, 403)
+            payload = await request.text()
+            try:
+                update = json.loads(payload)
+                update_id = update["update_id"]
+                if type(update_id) is not int or not 0 <= update_id < 2**53:
+                    raise ValueError
+            except (ValueError, TypeError, KeyError):
+                return json_reply({"error": "Invalid update"}, 400)
+            await self.env.PLURIBUS.getByName("pluribus").ingest(payload)
+            callback = update.get("callback_query")
+            if callback:
+                try:
+                    await telegram(token, "answerCallbackQuery", callback_query_id=callback["id"])
+                except TelegramFailure:
+                    pass
+            return json_reply({"ok": True})
+
+        if url.path not in {"/admin/status", "/admin/connect"}:
+            return json_reply({"error": "Not found"}, 404)
+        return await self.admin(request, url)
+
+    async def admin(self, request, url):
+        origin = request.headers.get("Origin")
+        allowed_origin = self.env.ADMIN_ORIGIN
+        if origin and origin != allowed_origin:
+            return json_reply({"error": "Forbidden origin"}, 403)
+        cors = {
+            "Access-Control-Allow-Origin": allowed_origin,
+            "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+            "Access-Control-Allow-Headers": "Authorization",
+            "Vary": "Origin",
+        }
+        if request.method == "OPTIONS":
+            return Response(None, status=204, headers=cors)
+
+        key = admin_key(self.env)
+        if not key:
+            return json_reply({"error": "В Cloudflare нужно задать секрет PLURIBUS_ADMIN_KEY."}, 503, cors)
+        authorization = request.headers.get("Authorization") or ""
+        if not matches(authorization, f"Bearer {key}"):
+            return json_reply({"error": "Проверьте ключ доступа."}, 401, cors)
+        token = telegram_token(self.env)
+        callback_url = f"https://{url.netloc}/telegram"
+        db = self.env.PLURIBUS.getByName("pluribus")
+
+        if url.path == "/admin/status" and request.method == "GET":
+            status = json.loads(await db.stats())
+            status["tokenConfigured"] = bool(token)
+            status["webhook"] = "unconfigured"
+            if token:
+                try:
+                    info = await telegram(token, "getWebhookInfo")
+                except TelegramFailure:
+                    status["webhook"] = "unavailable"
+                else:
+                    current_url = info.get("url")
+                    if current_url == callback_url:
+                        status["webhook"] = "connected"
+                    elif current_url:
+                        status["webhook"] = "other"
+                    status["pendingUpdates"] = info.get("pending_update_count", 0)
+                    status["lastTelegramError"] = info.get("last_error_date")
+            return json_reply(status, headers=cors)
+
+        if url.path == "/admin/connect" and request.method == "POST":
+            if not token:
+                message = "В Cloudflare нужно задать секрет TELEGRAM_BOT_TOKEN."
+                return json_reply({"error": message}, 503, cors)
+            try:
+                current = (await telegram(token, "getWebhookInfo")).get("url")
+                if current and current != callback_url:
+                    message = "Бот уже подключён к другому адресу. Сначала отключите прежний webhook."
+                    return json_reply({"error": message}, 409, cors)
+                me = await telegram(token, "getMe")
+                await telegram(token, "setMyCommands", commands=COMMANDS)
+                await db.set_username(me["username"])
+                await telegram(
+                    token, "setWebhook", url=callback_url, secret_token=webhook_secret(token),
+                    max_connections=1, allowed_updates=["message", "callback_query"],
+                )
+            except TelegramFailure as error:
+                message = (
+                    "Telegram отклонил токен." if error.code in {401, 404}
+                    else "Telegram временно не подтвердил подключение. Попробуйте снова."
+                )
+                return json_reply({"error": message}, 502, cors)
+            return json_reply({"username": me["username"]}, headers=cors)
+
+        return json_reply({"error": "Method not allowed"}, 405, cors)
+
+
+class PluribusStore(DurableObject):
+    def __init__(self, ctx, env):
+        self.ctx = ctx
+        self.env = env
+        self.db = Database(ctx.storage.sql)
+        self.alarm_lock = asyncio.Lock()
+        self.db.execute(SCHEMA)
+        self.db.execute("CREATE TABLE IF NOT EXISTS settings (name TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        self.db.execute(
+            "CREATE TABLE IF NOT EXISTS seen_updates (id INTEGER PRIMARY KEY, received_at INTEGER NOT NULL)",
+        )
+        self.db.execute("CREATE INDEX IF NOT EXISTS seen_updates_by_time ON seen_updates(received_at)")
+
+    async def set_username(self, username):
+        self.db.execute(
+            "INSERT INTO settings VALUES ('username', ?) ON CONFLICT(name) DO UPDATE SET value = excluded.value",
+            (username,),
+        )
+        await self.schedule_outbox()
+
+    def username(self):
+        row = self.db.execute("SELECT value FROM settings WHERE name = 'username'").fetchone()
+        return row["value"] if row else ""
+
+    def stats(self):
+        totals = dict(self.db.execute(
+            """
+            SELECT (SELECT COUNT(*) FROM users) AS users,
+                   (SELECT COUNT(*) / 2 FROM contacts) AS connections,
+                   (SELECT COUNT(*) FROM pings) AS pings,
+                   (SELECT COUNT(*) FROM outbox) AS queued,
+                   (SELECT MAX(received_at) FROM seen_updates) AS lastUpdate
+            """,
+        ).fetchone())
+        totals["responses"] = {
+            row["status"]: row["total"]
+            for row in self.db.execute("SELECT status, COUNT(*) AS total FROM deliveries GROUP BY status").fetchall()
+        }
+        totals["username"] = self.username()
+        return json.dumps(totals)
+
+    async def ingest(self, payload):
+        update = json.loads(payload)
+        username = self.username()
+        if not username:
+            raise RuntimeError("Pluribus bot setup is incomplete")
+
+        def apply():
+            now = int(time.time())
+            self.db.execute("DELETE FROM seen_updates WHERE received_at < ?", (now - HOURS_48,))
+            inserted = self.db.execute(
+                "INSERT OR IGNORE INTO seen_updates VALUES (?, ?) RETURNING id", (update["update_id"], now),
+            ).fetchone()
+            if inserted:
+                Bot(self.db, username).handle_update(update)
+
+        callback = create_proxy(apply)
+        try:
+            self.ctx.storage.transactionSync(callback)
+        finally:
+            callback.destroy()
+        await self.schedule_outbox()
+
+    async def schedule_outbox(self):
+        # An earlier message may delay later messages for the same recipient.
+        next_message = self.db.execute(
+            """
+            SELECT MIN(due_at) AS due_at FROM outbox AS message
+            WHERE NOT EXISTS (
+                SELECT 1 FROM outbox AS earlier WHERE earlier.id < message.id
+                AND json_extract(earlier.payload, '$.chat_id') = json_extract(message.payload, '$.chat_id')
+            )
+            """,
+        ).fetchone()
+        if next_message["due_at"] is None:
+            return
+        now_ms = int(time.time() * 1000)
+        deadline = max(now_ms + 1, next_message["due_at"] * 1000)
+        scheduled = await self.ctx.storage.getAlarm()
+        if scheduled is None or scheduled > deadline:
+            await self.ctx.storage.setAlarm(deadline)
+
+    async def alarm(self, *args):
+        if not telegram_token(self.env):
+            return
+        async with self.alarm_lock:
+            await self.deliver_outbox()
+            await self.schedule_outbox()
+
+    async def deliver_outbox(self):
+        token = telegram_token(self.env)
+        if not token:
+            return
+        for _ in range(12):
+            row = self.db.execute(
+                """
+                SELECT * FROM outbox AS message WHERE due_at <= ? AND NOT EXISTS (
+                    SELECT 1 FROM outbox AS earlier WHERE earlier.id < message.id
+                    AND json_extract(earlier.payload, '$.chat_id') = json_extract(message.payload, '$.chat_id')
+                )
+                ORDER BY id LIMIT 1
+                """,
+                (int(time.time()),),
+            ).fetchone()
+            if not row:
+                break
+            try:
+                await telegram(token, row["method"], **json.loads(row["payload"]))
+            except TelegramFailure as error:
+                print(f"Outbox message {row['id']}: Telegram status {error.code}.")
+                if not error.code or error.code == 429 or error.code >= 500:
+                    delay = max(error.retry_after, min(60, 2 ** min(6, row["attempts"] + 1)))
+                    due_at = int(time.time()) + delay
+                    self.db.execute(
+                        "UPDATE outbox SET due_at = ?, attempts = attempts + 1 WHERE id = ?",
+                        (due_at, row["id"]),
+                    )
+                    if error.code == 429:
+                        self.db.execute("UPDATE outbox SET due_at = ? WHERE due_at < ?", (due_at, due_at))
+                        break
+                    continue
+            self.db.execute("DELETE FROM outbox WHERE id = ?", (row["id"],))

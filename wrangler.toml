@@ -1,0 +1,21 @@
+name = "pluribus"
+main = ".worker/cloudflare_app.py"
+compatibility_date = "2026-11-28"
+compatibility_flags = ["python_workers"]
+workers_dev = true
+preview_urls = false
+
+[vars]
+ADMIN_ORIGIN = "https://nickbv551-lang.github.io"
+
+[[durable_objects.bindings]]
+name = "PLURIBUS"
+class_name = "PluribusStore"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["PluribusStore"]
+
+[build]
+command = "python build_worker.py"
+watch_dir = ["worker", "pluribus"]

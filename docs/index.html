@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src https://*.workers.dev; base-uri 'none'; form-action 'none'; object-src 'none'">
+  <title>Pluribus · Админ-панель</title>
+  <link rel="stylesheet" href="./styles.css">
+  <script src="./admin.js" defer></script>
+</head>
+<body>
+  <header class="masthead">
+    <div class="shell masthead-inner">
+      <span class="brand"><span class="brand-icon" aria-hidden="true"></span>Pluribus</span>
+      <span class="section-label">Админ-панель</span>
+    </div>
+  </header>
+  <main class="shell">
+    <section class="setup" aria-labelledby="setup-heading">
+      <h1 id="setup-heading">Telegram-бот</h1>
+      <p class="intro">Подключите Cloudflare Worker, чтобы запустить бота и увидеть статистику пингов.</p>
+      <form id="login" class="card">
+        <label for="endpoint">Адрес Cloudflare Worker</label>
+        <input id="endpoint" type="url" placeholder="https://pluribus.…workers.dev" autocomplete="url" required>
+        <label for="key">Ключ админ-панели</label>
+        <input id="key" type="password" minlength="32" maxlength="128" autocomplete="current-password" required>
+        <div class="actions">
+          <button type="submit" id="open">Открыть панель</button>
+          <button type="button" class="secondary" id="generate">Создать ключ</button>
+        </div>
+        <p id="generated" class="hint" hidden></p>
+      </form>
+    </section>
+    <p id="feedback" class="feedback" role="status" aria-live="polite" hidden></p>
+    <section id="dashboard" aria-labelledby="dashboard-heading" hidden>
+      <div class="dashboard-heading">
+        <div>
+          <h1 id="dashboard-heading">Обзор бота</h1>
+          <a id="bot-link" rel="noopener noreferrer" target="_blank" hidden></a>
+        </div>
+        <div class="actions">
+          <button type="button" class="secondary" id="refresh">Обновить</button>
+          <button type="button" class="secondary" id="logout">Выйти</button>
+        </div>
+      </div>
+      <div class="card connection">
+        <div>
+          <h2>Подключение Telegram</h2>
+          <p id="connection"></p>
+          <p id="last-update" class="hint"></p>
+        </div>
+        <button type="button" id="connect" hidden>Подключить Telegram</button>
+      </div>
+      <div class="metrics">
+        <article class="card"><h2>Участники</h2><strong id="users"></strong></article>
+        <article class="card"><h2>Связи в сети</h2><strong id="connections"></strong></article>
+        <article class="card"><h2>Пинги</h2><strong id="pings"></strong></article>
+        <article class="card"><h2>В очереди</h2><strong id="queued"></strong></article>
+      </div>
+      <div class="card responses">
+        <h2>Отклики на пинги</h2>
+        <dl>
+          <div><dt>Ожидают ответа</dt><dd id="pending"></dd></div>
+          <div><dt>Запросили детали</dt><dd id="details"></dd></div>
+          <div><dt>Приняли</dt><dd id="accepted"></dd></div>
+          <div><dt>Отказались</dt><dd id="declined"></dd></div>
+        </dl>
+      </div>
+    </section>
+  </main>
+</body>
+</html>
