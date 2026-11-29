@@ -124,15 +124,11 @@ class Bot:
             self.save_content(owner, message)
 
     def start(self, owner, payload):
-        show_video = self.welcome_video and not self.db.execute(
-            "SELECT 1 FROM activity_log WHERE actor = ? AND action = 'start' LIMIT 1",
-            (owner,),
-        ).fetchone()
         log_activity(self.db, owner, "start")
-        if show_video:
+        if self.welcome_video:
             queue(self.db, "sendVideo", chat_id=owner, supports_streaming=True, **self.welcome_video)
         invited = payload.startswith(("join_", "group_"))
-        if show_video or not invited:
+        if self.welcome_video or not invited:
             self.menu(owner)
         if payload.startswith("join_"):
             self.network.offer_invitation(owner, payload[5:])

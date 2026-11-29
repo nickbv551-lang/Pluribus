@@ -77,22 +77,23 @@ class BotTest(unittest.TestCase):
             ["Состояние", "C1", "C2", "C3"],
         ])
 
-    def test_welcome_video_is_sent_before_the_greeting_once(self):
+    def test_every_distinct_start_sends_video_before_greeting(self):
         self.bot = Bot(self.db, "PluribusTestBot", welcome_video=INTRO_VIDEO)
         update = self.update(message(2, "/start"))
         self.bot.process_update(update)
         self.bot = Bot(self.db, "PluribusTestBot", welcome_video=INTRO_VIDEO)
         self.update(message(2, "/start"))
-        video, greeting, second_greeting = self.outbox(2)
+        video, greeting, second_video, second_greeting = self.outbox(2)
+        self.assertEqual(video, second_video)
         self.assertEqual(video, ("sendVideo", {"chat_id": 2, "supports_streaming": True, **INTRO_VIDEO}))
         self.assertEqual(greeting, second_greeting)
         self.assertIn("Матрица намерений", greeting[1]["text"])
 
-    def test_existing_start_is_kept_when_video_is_configured(self):
+    def test_returning_user_sees_video_when_configured(self):
         self.update(message(2, "/start"))
         self.bot = Bot(self.db, "PluribusTestBot", welcome_video=INTRO_VIDEO)
         self.update(message(2, "/start"))
-        self.assertEqual([method for method, _ in self.outbox(2)], ["sendMessage", "sendMessage"])
+        self.assertEqual([method for method, _ in self.outbox(2)], ["sendMessage", "sendVideo", "sendMessage"])
 
     def test_invited_new_member_gets_video_greeting_and_invitation(self):
         self.bot = Bot(self.db, "PluribusTestBot", welcome_video=INTRO_VIDEO)
@@ -102,6 +103,16 @@ class BotTest(unittest.TestCase):
         self.assertIn("Матрица намерений", greeting[1]["text"])
         self.assertIn("приглашает вас", invitation[1]["text"])
         self.assertIn("в вашей сети", joined[1]["text"])
+
+    def test_returning_user_gets_video_then_greeting_then_group_invitation(self):
+        self.bot = Bot(self.db, "TestBot", welcome_video=INTRO_VIDEO)
+        self.update(message(2, "/start"))
+        invite = self.group_invite()
+        self.update(message(2, f"/start {invite}"))
+        video, greeting, invitation = self.outbox(2)[-3:]
+        self.assertEqual(video[0], "sendVideo")
+        self.assertIn("Матрица намерений", greeting[1]["text"])
+        self.assertEqual(invitation[1]["reply_markup"]["inline_keyboard"][0][0]["text"], "Попроситься в сеть")
 
     def test_saved_welcome_sends_photo_first_and_preserves_it_on_text_edit(self):
         with self.db:
