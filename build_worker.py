@@ -11,6 +11,9 @@ MODULES = (
     "pluribus/__init__.py",
     "pluribus/admin_data.py",
     "pluribus/bot.py",
+    "pluribus/active.py",
+    "pluribus/guide.py",
+    "pluribus/matrix.py",
     "pluribus/storage.py",
 )
 

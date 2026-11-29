@@ -3,21 +3,12 @@ import time
 from html import escape
 
 from .admin_data import log_activity, welcome_settings
+from .active import ActivePings, duration_buttons
+from .guide import show_guide
+from .matrix import ACTIONS, CELLS, MATRIX, MATRIX_LABELS, button, chat_button, label
 from .storage import last_update, message_payload, queue, remember_update, send
 
 
-MATRIX = (
-    ("A", "ресурс"),
-    ("B", "информацию"),
-    ("C", "состояние"),
-)
-ACTIONS = ("Взять", "Отдать", "Создать")
-CELLS = {
-    f"{row}{column}": f"{action} {subject}"
-    for row, subject in MATRIX
-    for column, action in enumerate(ACTIONS, 1)
-}
-MATRIX_LABELS = ("Ресурс", "Информация", "Состояние")
 RESPONSES = {
     "accept": "accepted",
     "decline": "declined",
@@ -29,27 +20,12 @@ INVITATION_TTL = 7 * 24 * 3600
 COMMANDS = [
     {"command": "start", "description": "Открыть меню Pluribus"},
     {"command": "ping", "description": "Создать пинг"},
+    {"command": "browse", "description": "Пинги моей сети"},
+    {"command": "mine", "description": "Мои активные пинги"},
+    {"command": "help", "description": "Как это работает"},
     {"command": "network", "description": "Моя сеть"},
     {"command": "cancel", "description": "Отменить текущее действие"},
 ]
-
-
-def button(text, data):
-    return {"text": text, "callback_data": data}
-
-
-def label(person):
-    suffix = f' (@{person["username"]})' if person["username"] else ""
-    return f'{person["name"]}{suffix}'
-
-
-def chat_button(person):
-    url = (
-        f'https://t.me/{person["username"]}'
-        if person["username"]
-        else f'tg://user?id={person["id"]}'
-    )
-    return {"text": "Открыть чат в Telegram", "url": url}
 
 
 def response_buttons(ping_id, preview=False):
@@ -80,7 +56,11 @@ def welcome_messages(owner, welcome):
     yield "sendMessage", message_payload(
         owner,
         f"{escape(welcome['text'])}\n\n<b>Матрица намерений</b>\n<pre>{matrix}</pre>",
-        [[button("Создать пинг", "new")], [button("Моя сеть", "network")]],
+        [
+            [button("Создать пинг", "new"), button("Пинги моей сети", "browse:all")],
+            [button("Мои пинги", "mine"), button("Моя сеть", "network")],
+            [button("Как это работает", "help")],
+        ],
         parse_mode="HTML",
     )
 
@@ -89,6 +69,7 @@ class Bot:
     def __init__(self, db, username, *, welcome_video=None):
         self.db = db
         self.username = username
+        self.active = ActivePings(db)
         self.welcome_video = welcome_video
 
     def process_update(self, update):
@@ -128,6 +109,12 @@ class Bot:
             self.start_ping(owner)
         elif command == "/network":
             self.network(owner)
+        elif command == "/browse":
+            self.active.matrix(owner, "all")
+        elif command == "/mine":
+            self.active.mine(owner)
+        elif command == "/help":
+            show_guide(self.db, owner)
         elif command == "/cancel":
             self.clear_drafts(owner)
             send(self.db, owner, "Действие отменено. Чтобы открыть меню, нажмите /start.")
@@ -160,7 +147,13 @@ class Bot:
             self.create_invitation(owner)
         elif action == "join":
             self.accept_invitation(owner, arguments)
-        elif action in {"cell", "audience", "send", "cancel"}:
+        elif action == "menu":
+            self.menu(owner)
+        elif action == "help":
+            show_guide(self.db, owner, arguments)
+        elif action in {"browse", "results", "mine", "manage", "term", "close"}:
+            self.active.navigate(owner, action, arguments)
+        elif action in {"cell", "audience", "send", "cancel", "mode", "duration", "publish"}:
             token, _, value = arguments.partition(":")
             self.edit_draft(owner, action, token, value)
         elif (action == "view" or action in RESPONSES) and arguments.isascii() and arguments.isdecimal():
@@ -277,6 +270,13 @@ class Bot:
         elif action == "cell" and not draft["cell"] and value in CELLS:
             self.db.execute("UPDATE drafts SET cell = ? WHERE owner = ?", (value, owner))
             send(self.db, owner, f"{value} · {CELLS[value]}\n\nОтправьте текст, голосовое или видео.")
+        elif action == "duration" and draft["kind"]:
+            send(self.db, owner, "На сколько оставить пинг в сети? Обычно — на 3 часа.",
+                 duration_buttons(f"publish:{token}") + [[button("Назад", f"mode:{token}")]])
+        elif action == "publish" and draft["kind"]:
+            self.active.publish(owner, draft, value)
+        elif action == "mode" and draft["kind"]:
+            self.show_mode(owner, draft)
         elif action == "audience" and draft["kind"] and value.isascii() and value.isdecimal():
             self.show_audience(owner, draft, int(value))
         elif action == "send" and draft["kind"]:
@@ -288,7 +288,7 @@ class Bot:
             send(self.db, owner, "Чтобы начать, нажмите /ping и выберите намерение.")
             return
         if draft["kind"]:
-            self.show_audience(owner, draft)
+            self.show_mode(owner, draft)
             return
         if message.get("text", "").strip():
             kind, content, caption = "text", message["text"], ""
@@ -303,7 +303,15 @@ class Bot:
             "UPDATE drafts SET kind = ?, content = ?, caption = ? WHERE owner = ?",
             (kind, content, caption, owner),
         )
-        self.show_audience(owner, draft)
+        self.show_mode(owner, draft)
+
+    def show_mode(self, owner, draft):
+        token = draft["token"]
+        send(self.db, owner, "Как поделиться пингом? Активный пинг появится в матрице знакомых.", [
+            [button("Отправить сейчас", f"audience:{token}:0")],
+            [button("Оставить активным в моей сети", f"duration:{token}")],
+            [button("Отменить", f"cancel:{token}")],
+        ])
 
     def show_audience(self, owner, draft, page=0):
         token = draft["token"]
@@ -385,6 +393,9 @@ class Bot:
             )
 
     def respond(self, recipient, ping_id, action):
+        active = self.active.is_published(ping_id)
+        if active and not self.active.prepare_response(recipient, ping_id, action):
+            return
         sender = self.db.execute(
             """
             SELECT users.*, pings.cell, pings.kind, pings.content, pings.caption,
@@ -404,14 +415,18 @@ class Bot:
             return
 
         if action == "view":
-            if sender["viewed"] == 0:
+            if sender["viewed"] == 0 or active:
                 self.db.execute(
                     "UPDATE delivery_previews SET viewed = 1 WHERE ping_id = ? AND recipient = ?",
                     (ping_id, recipient),
                 )
                 heading = ping_heading(ping_id, sender, sender["cell"])
-                self.queue_ping(recipient, sender, heading, response_buttons(ping_id))
-                log_activity(self.db, recipient, "viewed", ping_id)
+                buttons = response_buttons(ping_id)
+                if active:
+                    buttons[0][0] = button("Откликнуться", f"accept:{ping_id}")
+                self.queue_ping(recipient, sender, heading, buttons)
+                if not sender["viewed"]:
+                    log_activity(self.db, recipient, "viewed", ping_id)
             elif sender["viewed"]:
                 send(self.db, recipient, "Этот пинг уже открыт.")
             return

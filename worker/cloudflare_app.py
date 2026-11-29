@@ -12,9 +12,9 @@ from pyodide.ffi import create_proxy, to_js
 from workers import Blob, DurableObject, FormData, Response, WorkerEntrypoint
 
 from admin_auth import AUTH_SCHEMA, LOGIN_TTL, SESSION_TTL, AdminAuth
-from pluribus.admin_data import activity_filters, activity_page, save_welcome, welcome_settings
+from pluribus.admin_data import activity_filters, activity_page, migrate_welcome, save_welcome, welcome_settings
 from pluribus.bot import Bot, COMMANDS, fits, welcome_messages
-from pluribus.storage import SCHEMA
+from pluribus.storage import SCHEMA, queue
 
 
 HOURS_48 = 48 * 3600
@@ -322,6 +322,7 @@ class PluribusStore(DurableObject):
         self.db = Database(ctx.storage.sql)
         self.alarm_lock = asyncio.Lock()
         self.db.execute(SCHEMA)
+        self.transaction(lambda: migrate_welcome(self.db))
         self.db.execute(AUTH_SCHEMA)
         self.auth = AdminAuth(self.db, admin_telegram_id(env))
         self.db.execute("CREATE TABLE IF NOT EXISTS settings (name TEXT PRIMARY KEY, value TEXT NOT NULL)")
@@ -431,6 +432,15 @@ class PluribusStore(DurableObject):
             inserted = self.db.execute(
                 "INSERT OR IGNORE INTO seen_updates VALUES (?, ?) RETURNING id", (update["update_id"], now),
             ).fetchone()
+            if inserted:
+                commands = json.dumps(COMMANDS, ensure_ascii=False)
+                changed = self.db.execute(
+                    """INSERT INTO settings VALUES ('telegram_commands', ?)
+                       ON CONFLICT(name) DO UPDATE SET value = excluded.value
+                       WHERE settings.value <> excluded.value RETURNING name""", (commands,),
+                ).fetchone()
+                if changed:
+                    queue(self.db, "setMyCommands", commands=COMMANDS)
             if inserted and not self.auth.telegram_update(update):
                 Bot(self.db, username, welcome_video=self.welcome_video()).handle_update(update)
 

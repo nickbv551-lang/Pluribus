@@ -154,6 +154,7 @@ class BotTest(unittest.TestCase):
         self.assertEqual([len(row) for row in matrix["reply_markup"]["inline_keyboard"]], [3, 3, 3, 1])
         self.click(1, cell)
         self.update(message(1, **content))
+        self.click(1, "Отправить сейчас")
         if recipient:
             return self.click(1, f"Участник {recipient} (@user{recipient})")
         count = self.db.execute("SELECT COUNT(*) FROM contacts WHERE user_id = 1").fetchone()[0]
@@ -251,6 +252,7 @@ class BotTest(unittest.TestCase):
         self.update(message(1, "/ping"))
         self.click(1, "C2 Отдать")
         self.update(message(1, "Помогу настроиться на выступление"))
+        self.click(1, "Отправить сейчас")
         audience = self.outbox(1)[-1][1]
         refresh = audience["reply_markup"]["inline_keyboard"][1][0]["callback_data"]
         invitation = self.connect(2)
@@ -260,6 +262,119 @@ class BotTest(unittest.TestCase):
         self.click(1, "Участник 2 (@user2)")
         self.click(2, "Посмотреть")
         self.assertIn("настроиться", self.outbox(2)[-1][1]["text"])
+
+    def publish_active(self, author, cell, hours="3 часа · по умолчанию", **content):
+        self.update(message(author, "/ping"))
+        self.click(author, cell)
+        self.update(message(author, **content))
+        self.click(author, "Оставить активным в моей сети")
+        return self.click(author, hours)
+
+    def keys(self, user):
+        return [btn for row in self.outbox(user)[-1][1]["reply_markup"]["inline_keyboard"] for btn in row]
+
+    def test_active_discovery_from_menu_and_private_contact(self):
+        self.connect(2)
+        before = len(self.outbox(2))
+        sent = self.publish_active(1, "B2 Отдать", voice={"file_id": "recording"}, caption="История")
+        self.bot.process_update(sent)
+        self.update(callback(1, sent["callback_query"]["data"]))
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM active_pings").fetchone()[0], 1)
+        self.assertEqual(len(self.outbox(2)), before)
+        self.update(message(2, "/start"))
+        self.click(2, "Пинги моей сети")
+        self.click(2, "Инф ↑ · 1")
+        self.assertNotIn("История", str(self.outbox(2)[-1]))
+        author_messages = len(self.outbox(1))
+        self.click(2, "Посмотреть · Участник 1 (@user1) · №1")
+        method, voice = self.outbox(2)[-1]
+        self.assertEqual((method, voice["voice"]), ("sendVoice", "recording"))
+        self.assertEqual(len(self.outbox(1)), author_messages)
+        self.click(2, "Откликнуться")
+        self.assertEqual(len(self.outbox(1)), author_messages + 1)
+        self.assertEqual(self.keys(1)[0]["url"], "https://t.me/user2")
+        self.assertEqual(self.keys(2)[0]["url"], "https://t.me/user1")
+        self.update(callback(2, "accept:1"))
+        self.assertEqual(len(self.outbox(1)), author_messages + 1)
+        self.update(message(2, "/browse"))
+        self.assertIn("Инф ↑ · 0", [key["text"] for key in self.keys(2)])
+
+    def test_active_filters_multiple_cells_silent_decline_and_pagination(self):
+        self.connect(2)
+        self.publish_active(2, "B1 Взять", text="Послушаю")
+        self.publish_active(2, "C3 Создать", text="Сыграем вместе")
+        self.publish_active(1, "A1 Взять", text="Помоги")
+        self.publish_active(1, "C3 Создать", text="Ищу дуэт")
+        for i in range(7):
+            self.publish_active(1, "B2 Отдать", text=f"История {i}")
+        self.update(message(2, "/browse"))
+        self.assertIn("Рес ↓ · 1", [key["text"] for key in self.keys(2)])
+        self.click(2, "Подходят мне")
+        labels = [key["text"] for key in self.keys(2)]
+        for key in ("Рес ↓ · 0", "● Инф ↓ · 0", "Инф ↑ · 7", "● Сост ✦ · 1"):
+            self.assertIn(key, labels)
+        self.click(2, "Инф ↑ · 7")
+        self.assertEqual(len([k for k in self.keys(2) if k["callback_data"].startswith("view:")]), 6)
+        self.click(2, "Ещё пинги")
+        self.assertEqual(self.keys(2)[0]["callback_data"], "view:5")
+        author_messages = len(self.outbox(1))
+        self.click(2, self.keys(2)[0]["text"])
+        self.click(2, "Отказаться")
+        self.assertEqual(len(self.outbox(1)), author_messages)
+        self.update(message(2, "/browse"))
+        self.assertIn("Инф ↑ · 6", [key["text"] for key in self.keys(2)])
+
+    def test_active_lifetime_owner_controls_and_stale_buttons(self):
+        from unittest.mock import patch
+
+        self.connect(2)
+        with patch("time.time", return_value=1000):
+            self.publish_active(1, "A2 Отдать", text="Секретное содержание")
+            self.assertEqual(self.db.execute("SELECT expires_at FROM active_pings").fetchone()[0], 11800)
+            for data in ("view:1", "term:1:0", "close:1"):
+                self.update(callback(3, data))
+                self.assertNotIn("Секретное содержание", str(self.outbox(3)[-1]))
+            self.update(callback(2, "view:1"))
+            self.update(message(1, "/mine"))
+            self.click(1, self.keys(1)[0]["text"])
+            self.click(1, "1 час")
+        with patch("time.time", return_value=4600):
+            self.update(message(2, "/browse"))
+            self.assertIn("Рес ↑ · 0", [key["text"] for key in self.keys(2)])
+            self.update(callback(2, "accept:1"))
+            self.assertIn("недоступен", self.outbox(2)[-1][1]["text"])
+            self.update(callback(1, "term:1:0"))
+            self.assertIn("недоступен", self.outbox(1)[-1][1]["text"])
+            self.publish_active(1, "C3 Создать", "Пока не закрою", video={"file_id": "guitar"})
+            self.update(callback(2, "view:2"))
+            self.assertEqual(self.outbox(2)[-1][1]["video"], "guitar")
+            self.update(message(1, "/mine"))
+            self.click(1, self.keys(1)[0]["text"])
+            self.click(1, "Сутки")
+            self.assertEqual(self.db.execute("SELECT expires_at FROM active_pings WHERE ping_id=2").fetchone()[0], 91000)
+            self.click(1, "Пока не закрою")
+            self.click(1, "Закрыть пинг")
+            self.update(callback(2, "accept:2"))
+            self.assertIn("недоступен", self.outbox(2)[-1][1]["text"])
+
+    def test_help_and_once_only_welcome_migration(self):
+        from pluribus.admin_data import DEFAULT_WELCOME, migrate_welcome
+
+        self.update(message(2, "/help"))
+        sections = self.keys(2)[:-1]
+        for section in sections:
+            self.click(2, section["text"])
+            self.assertIn(section["text"], self.outbox(2)[-1][1]["text"])
+            self.click(2, "К инструкции")
+        self.assertEqual(len(sections), 4)
+        with self.db:
+            self.db.execute("DELETE FROM app_migrations")
+            save_welcome(self.db, "Предыдущая версия", "photo")
+            migrate_welcome(self.db)
+            self.assertEqual(welcome_settings(self.db), {"text": DEFAULT_WELCOME, "photo": "photo"})
+            save_welcome(self.db, "Мой новый текст", None)
+            migrate_welcome(self.db)
+            self.assertEqual(welcome_settings(self.db)["text"], "Мой новый текст")
 
     def test_outbox_retries_without_overtaking_earlier_message(self):
         self.update(message(1, "/start"))

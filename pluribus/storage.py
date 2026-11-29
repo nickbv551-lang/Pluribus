@@ -47,6 +47,13 @@ CREATE TABLE IF NOT EXISTS pings (
     caption TEXT NOT NULL
 );
 
+CREATE INDEX IF NOT EXISTS pings_by_owner ON pings (owner, id);
+CREATE TABLE IF NOT EXISTS active_pings (
+    ping_id INTEGER PRIMARY KEY REFERENCES pings(id),
+    expires_at INTEGER NOT NULL,
+    closed INTEGER NOT NULL DEFAULT 0
+);
+
 CREATE TABLE IF NOT EXISTS deliveries (
     ping_id INTEGER NOT NULL REFERENCES pings(id),
     recipient INTEGER NOT NULL REFERENCES users(id),
@@ -65,6 +72,8 @@ CREATE TABLE IF NOT EXISTS activity_log (
 );
 CREATE INDEX IF NOT EXISTS activity_by_actor ON activity_log (actor, id);
 CREATE INDEX IF NOT EXISTS activity_by_time ON activity_log (happened_at);
+
+CREATE TABLE IF NOT EXISTS app_migrations (name TEXT PRIMARY KEY);
 
 CREATE TABLE IF NOT EXISTS bot_welcome (
     id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -113,6 +122,10 @@ def open_database(path: str) -> sqlite3.Connection:
     db.execute("PRAGMA foreign_keys = ON")
     db.execute("PRAGMA journal_mode = WAL")
     db.executescript(SCHEMA)
+    from .admin_data import migrate_welcome
+
+    with db:
+        migrate_welcome(db)
     return db
 
 

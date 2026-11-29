@@ -3,12 +3,23 @@ from urllib.parse import parse_qs
 
 
 DEFAULT_WELCOME = (
-    "Пинг — приглашение к определённому взаимодействию. Может быть, сейчас хочется рассказать историю, "
-    "выслушать другого, поделиться радостью или попросить о помощи. Назовите своё намерение и выберите ячейку.\n\n"
-    "К пингу можно приложить текст, голосовое или видео. Получатель сначала увидит ячейку и решит, "
-    "интересно ли ему открыть пинг. Добавить знакомых можно по ссылке в разделе «Моя сеть»."
+    "Чего тебе хочется сейчас?\n\n"
+    "Может, за день столько накопилось, что хочется кому-то всё рассказать. А может, сегодня у тебя "
+    "как раз есть полчаса, чтобы спокойно выслушать друга. Пинг — это способ дать своим знать, "
+    "на что ты сейчас настроен.\n\n"
+    "Нажми «Создать пинг», выбери ячейку и добавь пару слов, голосовое или видео. Можно отправить "
+    "пинг кому-то лично или оставить его в своей сети на время. А если хочется посмотреть, "
+    "на что настроены знакомые, открой «Пинги моей сети»."
 )
 PAGE_SIZE = 50
+
+
+def migrate_welcome(db):
+    applied = db.execute(
+        "INSERT OR IGNORE INTO app_migrations (name) VALUES ('active-ping-welcome') RETURNING name"
+    ).fetchone()
+    if applied:
+        db.execute("UPDATE bot_welcome SET text = ? WHERE id = 1", (DEFAULT_WELCOME,))
 
 
 def welcome_settings(db):
@@ -78,14 +89,14 @@ def activity_page(db, filters):
         result["cells"] = [
             dict(row) for row in db.execute(
                 f"SELECT ping.cell, COUNT(*) AS count {joins} "
-                f"WHERE {where} AND log.action = 'sent' GROUP BY ping.cell",
+                f"WHERE {where} AND log.action IN ('sent', 'published') GROUP BY ping.cell",
                 tuple(params),
             ).fetchall()
         ]
         result["authors"] = [
             dict(row) for row in db.execute(
                 f"SELECT actor.id, actor.name, actor.username, COUNT(*) AS count {joins} "
-                f"WHERE {where} AND log.action = 'sent' GROUP BY actor.id ORDER BY count DESC, actor.id LIMIT 12",
+                f"WHERE {where} AND log.action IN ('sent', 'published') GROUP BY actor.id ORDER BY count DESC, actor.id LIMIT 12",
                 tuple(params),
             ).fetchall()
         ]
