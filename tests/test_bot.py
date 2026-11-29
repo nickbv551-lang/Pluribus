@@ -61,6 +61,18 @@ class BotTest(unittest.TestCase):
         self.click(recipient, "Добавить в сеть")
         return payload
 
+    def test_greeting_shows_three_by_three_matrix(self):
+        self.update(message(2, "/start"))
+        _, payload = self.outbox(2)[-1]
+        self.assertEqual(payload["parse_mode"], "HTML")
+        matrix = payload["text"].split("<pre>")[1].split("</pre>")[0]
+        self.assertEqual([line.split() for line in matrix.splitlines()], [
+            ["Взять", "Отдать", "Породить"],
+            ["Ресурс", "A1", "A2", "A3"],
+            ["Информация", "B1", "B2", "B3"],
+            ["Состояние", "C1", "C2", "C3"],
+        ])
+
     def create_ping(self, recipient=None, cell="B1 Взять", **content):
         self.update(message(1, "/ping"))
         _, matrix = self.outbox(1)[-1]
@@ -130,7 +142,10 @@ class BotTest(unittest.TestCase):
             self.assertEqual(method, "sendMessage")
             self.assertIn("A2 · Отдать ресурс", payload["text"])
             self.assertNotIn("Описание", payload["text"])
+        sender_count = len(self.outbox(1))
         self.click(2, "Отказаться")
+        self.assertEqual(len(self.outbox(1)), sender_count)
+        self.assertEqual(self.outbox(2)[-1][1]["text"], "Пинг отклонён.")
         self.update(callback(2, "view:1"))
         self.assertFalse(any(method == "sendVoice" for method, _ in self.outbox(2)))
         self.click(3, "Посмотреть")
@@ -139,6 +154,7 @@ class BotTest(unittest.TestCase):
         self.assertEqual(payload["voice"], "voice-file")
         self.assertIn("Описание", payload["caption"])
         self.click(3, "Принять")
+        self.assertEqual(len(self.outbox(1)), sender_count + 1)
         states = self.db.execute("SELECT status FROM deliveries ORDER BY recipient").fetchall()
         self.assertEqual([row["status"] for row in states], ["declined", "accepted"])
 

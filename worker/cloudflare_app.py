@@ -4,17 +4,21 @@ import hmac
 import json
 import re
 import time
+from http.cookies import CookieError, SimpleCookie
 from urllib.parse import urlsplit
 
 from js import AbortSignal, Object, fetch
 from pyodide.ffi import create_proxy, to_js
 from workers import DurableObject, Response, WorkerEntrypoint
 
+from admin_auth import AUTH_SCHEMA, LOGIN_TTL, SESSION_TTL, AdminAuth
 from pluribus.bot import Bot, COMMANDS
 from pluribus.storage import SCHEMA
 
 
 HOURS_48 = 48 * 3600
+LOGIN_COOKIE = "__Host-pluribus-login"
+SESSION_COOKIE = "__Host-pluribus-session"
 
 
 class Cursor:
@@ -46,6 +50,25 @@ class TelegramFailure(Exception):
 def admin_key(env):
     key = getattr(env, "PLURIBUS_ADMIN_KEY", "") or ""
     return key if re.fullmatch(r"[A-Za-z0-9_-]{32,128}", key) else ""
+
+
+def admin_telegram_id(env):
+    value = getattr(env, "PLURIBUS_ADMIN_TELEGRAM_ID", "") or ""
+    if re.fullmatch(r"[1-9][0-9]{0,15}", value) and int(value) < 2**52:
+        return int(value)
+    return None
+
+
+def read_cookie(request, name):
+    try:
+        value = SimpleCookie(request.headers.get("Cookie") or "").get(name)
+    except CookieError:
+        return ""
+    return value.value if value else ""
+
+
+def cookie(name, token, ttl):
+    return {"Set-Cookie": f"{name}={token}; Path=/; Max-Age={ttl}; Secure; HttpOnly; SameSite=Strict"}
 
 
 def telegram_token(env):
@@ -118,14 +141,43 @@ class Default(WorkerEntrypoint):
                     pass
             return json_reply({"ok": True})
 
+        db = self.env.PLURIBUS.getByName("pluribus")
+        if url.path in {"/admin/login", "/admin/login/start", "/admin/login/finish", "/admin/logout"}:
+            return await self.login(request, url, db)
         if url.path not in {"/admin/status", "/admin/connect"}:
             return json_reply({"error": "Not found"}, 404)
-        return await self.admin(request, url)
+        return await self.admin(request, url, db)
 
-    async def admin(self, request, url):
+    async def login(self, request, url, db):
+        origin = request.headers.get("Origin")
+        same_origin = f"{url.scheme}://{url.netloc}"
+        if (origin and origin != same_origin) or (request.method == "POST" and origin != same_origin):
+            return json_reply({"error": "Forbidden origin"}, 403)
+        if url.path == "/admin/login" and request.method == "GET":
+            return json_reply(json.loads(await db.login_state(read_cookie(request, SESSION_COOKIE))))
+        if request.method != "POST":
+            return json_reply({"error": "Method not allowed"}, 405)
+
+        if url.path == "/admin/login/start":
+            result = json.loads(await db.begin_login())
+            if not result:
+                return json_reply({"error": "Вход через Telegram пока недоступен."}, 503)
+            browser_token = result.pop("browser")
+            return json_reply(result, headers=cookie(LOGIN_COOKIE, browser_token, LOGIN_TTL))
+        if url.path == "/admin/login/finish":
+            state, token = json.loads(await db.finish_login(read_cookie(request, LOGIN_COOKIE)))
+            headers = cookie(SESSION_COOKIE, token, SESSION_TTL) if token else None
+            return json_reply({"state": state}, headers=headers)
+        if url.path == "/admin/logout":
+            await db.logout(read_cookie(request, SESSION_COOKIE))
+            return json_reply({"ok": True}, headers=cookie(SESSION_COOKIE, "", 0))
+        return json_reply({"error": "Method not allowed"}, 405)
+
+    async def admin(self, request, url, db):
         origin = request.headers.get("Origin")
         allowed_origin = self.env.ADMIN_ORIGIN
-        if origin and origin != allowed_origin:
+        same_origin = f"{url.scheme}://{url.netloc}"
+        if origin and origin not in {allowed_origin, same_origin}:
             return json_reply({"error": "Forbidden origin"}, 403)
         cors = {
             "Access-Control-Allow-Origin": allowed_origin,
@@ -136,15 +188,20 @@ class Default(WorkerEntrypoint):
         if request.method == "OPTIONS":
             return Response(None, status=204, headers=cors)
 
-        key = admin_key(self.env)
-        if not key:
-            return json_reply({"error": "В Cloudflare нужно задать секрет PLURIBUS_ADMIN_KEY."}, 503, cors)
-        authorization = request.headers.get("Authorization") or ""
-        if not matches(authorization, f"Bearer {key}"):
-            return json_reply({"error": "Проверьте ключ доступа."}, 401, cors)
+        if getattr(self.env, "PLURIBUS_ADMIN_TELEGRAM_ID", ""):
+            if request.method == "POST" and origin != same_origin:
+                return json_reply({"error": "Forbidden origin"}, 403)
+            if origin not in {None, same_origin} or not await db.has_session(read_cookie(request, SESSION_COOKIE)):
+                return json_reply({"error": "Войдите через Telegram."}, 401, cors)
+        else:
+            key = admin_key(self.env)
+            if not key:
+                return json_reply({"error": "В Cloudflare нужно задать секрет PLURIBUS_ADMIN_KEY."}, 503, cors)
+            authorization = request.headers.get("Authorization") or ""
+            if not matches(authorization, f"Bearer {key}"):
+                return json_reply({"error": "Проверьте ключ доступа."}, 401, cors)
         token = telegram_token(self.env)
         callback_url = f"https://{url.netloc}/telegram"
-        db = self.env.PLURIBUS.getByName("pluribus")
 
         if url.path == "/admin/status" and request.method == "GET":
             status = json.loads(await db.stats())
@@ -199,6 +256,8 @@ class PluribusStore(DurableObject):
         self.db = Database(ctx.storage.sql)
         self.alarm_lock = asyncio.Lock()
         self.db.execute(SCHEMA)
+        self.db.execute(AUTH_SCHEMA)
+        self.auth = AdminAuth(self.db, admin_telegram_id(env))
         self.db.execute("CREATE TABLE IF NOT EXISTS settings (name TEXT PRIMARY KEY, value TEXT NOT NULL)")
         self.db.execute(
             "CREATE TABLE IF NOT EXISTS seen_updates (id INTEGER PRIMARY KEY, received_at INTEGER NOT NULL)",
@@ -215,6 +274,42 @@ class PluribusStore(DurableObject):
     def username(self):
         row = self.db.execute("SELECT value FROM settings WHERE name = 'username'").fetchone()
         return row["value"] if row else ""
+
+    def transaction(self, operation):
+        callback = create_proxy(operation)
+        try:
+            return self.ctx.storage.transactionSync(callback)
+        finally:
+            callback.destroy()
+
+    def login_state(self, token):
+        enabled = bool(getattr(self.env, "PLURIBUS_ADMIN_TELEGRAM_ID", ""))
+        return json.dumps({
+            "enabled": enabled,
+            "ready": self.auth.owner is not None and bool(self.username()) and bool(telegram_token(self.env)),
+            "authenticated": self.auth.owner is not None and self.auth.valid(token),
+        })
+
+    def begin_login(self):
+        username = self.username()
+        if self.auth.owner is None or not username or not telegram_token(self.env):
+            return "{}"
+        browser, telegram_code, code = json.loads(self.transaction(lambda: json.dumps(self.auth.start())))
+        return json.dumps({
+            "browser": browser, "url": f"https://t.me/{username}?start=admin_{telegram_code}",
+            "code": code, "expiresIn": LOGIN_TTL,
+        })
+
+    def finish_login(self, token):
+        if self.auth.owner is None:
+            return json.dumps(("denied", ""))
+        return self.transaction(lambda: json.dumps(self.auth.finish(token)))
+
+    def has_session(self, token):
+        return self.auth.owner is not None and self.auth.valid(token)
+
+    def logout(self, token):
+        self.auth.logout(token)
 
     def stats(self):
         totals = dict(self.db.execute(
@@ -245,14 +340,10 @@ class PluribusStore(DurableObject):
             inserted = self.db.execute(
                 "INSERT OR IGNORE INTO seen_updates VALUES (?, ?) RETURNING id", (update["update_id"], now),
             ).fetchone()
-            if inserted:
+            if inserted and not self.auth.telegram_update(update):
                 Bot(self.db, username).handle_update(update)
 
-        callback = create_proxy(apply)
-        try:
-            self.ctx.storage.transactionSync(callback)
-        finally:
-            callback.destroy()
+        self.transaction(apply)
         await self.schedule_outbox()
 
     async def schedule_outbox(self):

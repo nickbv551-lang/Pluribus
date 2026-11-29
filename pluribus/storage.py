@@ -107,10 +107,12 @@ def queue(db: sqlite3.Connection, method: str, **payload) -> None:
     )
 
 
-def send(db: sqlite3.Connection, chat_id: int, text: str, buttons=None) -> None:
+def send(db: sqlite3.Connection, chat_id: int, text: str, buttons=None, *, parse_mode: str | None = None) -> None:
     payload = {"chat_id": chat_id, "text": text, "link_preview_options": {"is_disabled": True}}
     if buttons:
         payload["reply_markup"] = {"inline_keyboard": buttons}
+    if parse_mode:
+        payload["parse_mode"] = parse_mode
     queue(db, "sendMessage", **payload)
 
 

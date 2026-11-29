@@ -15,6 +15,7 @@ CELLS = {
     for row, subject in MATRIX
     for column, action in enumerate(ACTIONS, 1)
 }
+MATRIX_LABELS = ("Ресурс", "Информация", "Состояние")
 RESPONSES = {
     "accept": "accepted",
     "decline": "declined",
@@ -138,12 +139,24 @@ class Bot:
                 self.start_clarification(owner, int(ping_id), int(recipient))
 
     def menu(self, owner):
+        widths = tuple(map(len, ACTIONS))
+        header = " " * 11 + " ".join(ACTIONS)
+        rows = [
+            f"{subject:11}" + " ".join(f"{row + str(column):^{width}}" for column, width in enumerate(widths, 1))
+            for (row, _), subject in zip(MATRIX, MATRIX_LABELS)
+        ]
+        matrix = "\n".join(line.rstrip() for line in [header, *rows])
         send(
             self.db, owner,
-            "Pluribus помогает обмениваться намерениями. Пинг — короткое сообщение о том, "
-            "что вы хотите взять, отдать или породить. Чтобы отправить пинг знакомому, "
-            "добавьте его в свою сеть по ссылке.",
+            "<b>Пинг</b> — короткое сообщение о том, что вы хотите попросить, предложить или создать вместе. "
+            "К пингу можно приложить текст, голосовое или видео.\n\n"
+            "Выберите одну ячейку: строка показывает, о чём пинг, а столбец — что вы хотите сделать.\n"
+            f"<pre>{matrix}</pre>"
+            "Например, <b>B1 · Взять информацию</b> — «Подскажите хорошую мотомастерскую».\n\n"
+            "Получатель сначала увидит ячейку и сам решит, открыть пинг или отказаться. "
+            "Чтобы отправить первый пинг, добавьте знакомого по ссылке в разделе «Моя сеть».",
             [[button("Создать пинг", "new")], [button("Моя сеть", "network")]],
+            parse_mode="HTML",
         )
 
     def contacts(self, owner, peer=None):
@@ -414,7 +427,6 @@ class Bot:
             )
             send(self.db, recipient, "Пинг принят. Договориться о звонке можно в чате.", [[chat_button(sender)]])
         else:
-            send(self.db, sender["id"], f'{label(peer)} отклонил(а) пинг №{ping_id}.')
             send(self.db, recipient, "Пинг отклонён.")
 
     def pending_clarification(self, owner, ping_id, recipient):

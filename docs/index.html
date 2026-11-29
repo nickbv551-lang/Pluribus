@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="referrer" content="no-referrer">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src https://*.workers.dev; base-uri 'none'; form-action 'none'; object-src 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' https://*.workers.dev; base-uri 'none'; form-action 'none'; object-src 'none'">
   <title>Pluribus · Админ-панель</title>
   <link rel="stylesheet" href="./styles.css">
   <script src="./admin.js" defer></script>
@@ -18,9 +18,17 @@
   </header>
   <main class="shell">
     <section class="setup" aria-labelledby="setup-heading">
-      <h1 id="setup-heading">Telegram-бот</h1>
-      <p class="intro">Подключите Cloudflare Worker, чтобы запустить бота и увидеть статистику пингов.</p>
-      <form id="login" class="card">
+      <h1 id="setup-heading">Админ-панель Pluribus</h1>
+      <p id="worker-entry" class="intro" hidden><a href="https://pluribus.luribus-cloudflare-deploy.workers.dev/">Открыть панель и войти через Telegram</a></p>
+      <div id="telegram-entry" class="card entry" hidden>
+        <button type="button" id="telegram-login">Войти через Telegram</button>
+        <div id="login-confirmation" hidden>
+          <p>Код входа <strong id="login-code"></strong></p>
+          <p class="hint">Откройте бота Pluribus, нажмите «Запустить» и подтвердите, если код совпадает. Затем вернитесь сюда.</p>
+          <a id="login-link" href="https://t.me/" rel="noopener noreferrer" target="_blank">Открыть бота в Telegram</a>
+        </div>
+      </div>
+      <form id="login" class="card entry" hidden>
         <label for="endpoint">Адрес Cloudflare Worker</label>
         <input id="endpoint" type="url" placeholder="https://pluribus.…workers.dev" autocomplete="url" required>
         <label for="key">Ключ админ-панели</label>

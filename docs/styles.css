@@ -28,6 +28,9 @@ h1 { margin: 0; font-size: clamp(2rem, 6vw, 3.2rem); line-height: 1.06; letter-s
 h2 { margin: 0; font-size: 1rem; }
 .intro { margin: .75rem 0 1.6rem; line-height: 1.5; }
 .card { background: #fff; border: 1px solid var(--line); border-radius: 1rem; padding: 1.25rem; }
+.entry { margin-top: 1.25rem; }
+#login-confirmation p { margin-block: .8rem; }
+#login-code { font-variant-numeric: tabular-nums; letter-spacing: .12em; }
 form { display: grid; gap: .65rem; }
 label { font-size: .925rem; font-weight: 680; }
 input, button { font: inherit; border-radius: .55rem; }

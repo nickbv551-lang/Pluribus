@@ -4,6 +4,10 @@ compatibility_date = "2026-11-28"
 compatibility_flags = ["python_workers"]
 workers_dev = true
 preview_urls = false
+keep_vars = true
+
+[assets]
+directory = "./docs"
 
 [vars]
 ADMIN_ORIGIN = "https://nickbv551-lang.github.io"

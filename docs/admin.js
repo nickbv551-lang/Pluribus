@@ -16,14 +16,13 @@ function feedback(message, isError = false) {
 }
 
 async function api(path, method = "GET") {
-  const {endpoint, key} = session;
   let response;
   try {
-    response = await fetch(endpoint + path, {
+    response = await fetch((session?.endpoint || location.origin) + path, {
       method,
-      headers: {Authorization: "Bearer " + key},
+      headers: session ? {Authorization: "Bearer " + session.key} : {},
       redirect: "error",
-      credentials: "omit",
+      credentials: session ? "omit" : "same-origin",
       signal: AbortSignal.timeout(35000),
     });
   } catch {
@@ -80,6 +79,48 @@ async function act(button, operation) {
   }
 }
 
+async function loadPanel() {
+  if (location.hostname.endsWith(".github.io")) {
+    get("worker-entry").hidden = false;
+    return;
+  }
+  const state = await api("/admin/login");
+  if (state.authenticated) {
+    await refresh();
+  } else if (state.enabled) {
+    get("telegram-entry").hidden = false;
+    get("telegram-login").disabled = !state.ready;
+    if (!state.ready) feedback("Подключите бота и проверьте TELEGRAM_BOT_TOKEN в Cloudflare.", true);
+  } else {
+    get("endpoint").value = location.origin;
+    login.hidden = false;
+  }
+}
+
+get("telegram-login").addEventListener("click", () => act(get("telegram-login"), async () => {
+  const confirmation = get("login-confirmation");
+  confirmation.hidden = true;
+  const challenge = await api("/admin/login/start", "POST");
+  get("login-code").textContent = challenge.code;
+  get("login-link").href = challenge.url;
+  confirmation.hidden = false;
+  try {
+    const deadline = Date.now() + challenge.expiresIn * 1000;
+    while (Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 2000));
+      const result = await api("/admin/login/finish", "POST");
+      if (result.state === "authenticated") {
+        await refresh();
+        return;
+      }
+      if (result.state !== "pending") break;
+    }
+    throw new Error("Запрос на вход истёк. Начните вход заново.");
+  } finally {
+    confirmation.hidden = true;
+  }
+}));
+
 login.addEventListener("submit", (event) => {
   event.preventDefault();
   act(get("open"), async () => {
@@ -125,10 +166,12 @@ get("connect").addEventListener("click", () => act(get("connect"), async () => {
   await refresh();
   feedback("Telegram успешно подключён.");
 }));
-get("logout").addEventListener("click", () => {
+get("logout").addEventListener("click", () => act(get("logout"), async () => {
+  if (!session) await api("/admin/logout", "POST");
   session = undefined;
   dashboard.hidden = true;
   setup.hidden = false;
-  feedback("");
-  get("key").focus();
-});
+  (login.hidden ? get("telegram-login") : get("key")).focus();
+}));
+
+loadPanel().catch((error) => feedback(error.message, true));
