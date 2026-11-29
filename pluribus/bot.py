@@ -4,7 +4,7 @@ from html import escape
 from .admin_data import log_activity, welcome_settings
 from .active import ActivePings, duration_buttons
 from .guide import show_guide
-from .matrix import ACTIONS, CELLS, MATRIX, MATRIX_LABELS, button, chat_button, label, marked_label
+from .matrix import ACTIONS, CELLS, MATRIX, MATRIX_LABELS, button, chat_button, label, ping_heading, response_buttons
 from .network import Network
 from .storage import last_update, message_payload, queue, remember_update, send
 
@@ -25,17 +25,6 @@ COMMANDS = [
     {"command": "circle", "description": "Мой круг"},
     {"command": "cancel", "description": "Отменить текущее действие"},
 ]
-
-
-def response_buttons(ping_id, preview=False):
-    return [[
-        button("Посмотреть", f"view:{ping_id}") if preview else button("Принять", f"accept:{ping_id}"),
-        button("Отказаться", f"decline:{ping_id}"),
-    ]]
-
-
-def ping_heading(ping_id, sender, cell, is_close):
-    return f"Пинг №{ping_id} от {marked_label(sender, is_close)}\n{cell} · {CELLS[cell]}"
 
 
 def fits(text, limit):
@@ -212,7 +201,7 @@ class Bot:
             self.db.execute("UPDATE drafts SET cell = ? WHERE owner = ?", (value, owner))
             send(self.db, owner, f"{value} · {CELLS[value]}\n\nОтправьте текст, голосовое или видео.")
         elif action == "duration" and draft["kind"]:
-            send(self.db, owner, "На сколько оставить пинг в круге? Обычно — на 3 часа.",
+            send(self.db, owner, "На сколько оставить пинг активным? Обычно — на 3 часа.",
                  duration_buttons(f'{"public" if value == "public" else "publish"}:{token}') + [[button("Назад", f"mode:{token}")]])
         elif action in {"publish", "public"} and draft["kind"]:
             self.active.publish(owner, draft, value, public=action == "public")
@@ -248,7 +237,7 @@ class Bot:
 
     def show_mode(self, owner, draft):
         token = draft["token"]
-        send(self.db, owner, "Кому показать пинг? Для активного пинга обычный круг видимости — твои знакомые.", [
+        send(self.db, owner, "Кому показать пинг? Получатели увидят уведомление с твоим именем и ячейкой.", [
             [button("Отправить сейчас", f"audience:{token}:0")],
             [button("Только моему кругу", f"duration:{token}")],
             [button("Всем в боте", f"duration:{token}:public")],

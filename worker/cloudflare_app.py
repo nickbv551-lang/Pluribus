@@ -12,6 +12,7 @@ from pyodide.ffi import create_proxy, to_js
 from workers import Blob, DurableObject, FormData, Response, WorkerEntrypoint
 
 from admin_auth import AUTH_SCHEMA, LOGIN_TTL, SESSION_TTL, AdminAuth
+from pluribus.active import NOTICE_METHOD, active_notice
 from pluribus.admin_data import activity_filters, activity_page, migrate_welcome, save_welcome, welcome_settings
 from pluribus.bot import Bot, COMMANDS, fits, welcome_messages
 from pluribus.sharing import share_controls
@@ -511,7 +512,11 @@ class PluribusStore(DurableObject):
                 if row["method"] == "prepareShare":
                     await self.prepare_share(token, row, payload)
                     continue
-                await telegram(token, row["method"], **payload)
+                method = row["method"]
+                if method == NOTICE_METHOD:
+                    method, payload = "sendMessage", active_notice(self.db, **payload)
+                if payload is not None:
+                    await telegram(token, method, **payload)
             except TelegramFailure as error:
                 print(f"Outbox message {row['id']}: Telegram status {error.code}.")
                 if not error.code or error.code == 429 or error.code >= 500:

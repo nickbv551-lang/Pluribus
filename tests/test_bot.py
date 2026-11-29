@@ -500,6 +500,67 @@ class BotTest(unittest.TestCase):
     def keys(self, user):
         return [btn for row in self.outbox(user)[-1][1]["reply_markup"]["inline_keyboard"] for btn in row]
 
+    def test_active_notifications_reach_visible_audience_once_with_optional_match(self):
+        self.connect(2)
+        for user in (3, 4, 5):
+            self.update(message(user, "/start"))
+        self.db.execute("INSERT INTO blocks VALUES (1, 4), (5, 1)")
+        self.update(callback(2, "net:star:1:0"))
+        self.publish_active(2, "B1 Взять", text="Могу послушать")
+        self.publish_active(3, "A2 Отдать", public=True, text="Помогу делом")
+        with self.db:
+            self.db.execute("DELETE FROM outbox")
+        self.publish_active(1, "B2 Отдать", text="Частный текст")
+        update = self.publish_active(1, "B2 Отдать", public=True, voice={"file_id": "private-recording"})
+        self.bot.process_update(update)
+        self.update(callback(1, "term:4:24"))
+        self.update(message(6, "/start"))
+        api = Mock()
+        flush_outbox(self.db, api)
+        notices = [call.kwargs for call in api.call.call_args_list if
+                   call.args == ("sendMessage",) and call.kwargs["text"].startswith("Новый активный пинг")]
+        self.assertEqual(sorted((n["chat_id"], n["reply_markup"]["inline_keyboard"][0][0]["callback_data"])
+                                for n in notices), [(2, "view:3"), (2, "view:4"), (3, "view:4")])
+        for n in notices:
+            self.assertIn("B2 · Отдать информацию", n["text"])
+            self.assertEqual("⭐" in n["text"], n["chat_id"] == 2)
+            self.assertEqual("Подходит к твоему" in n["text"], n["chat_id"] == 2)
+            self.assertNotIn("Частный текст", str(n))
+            self.assertNotIn("private-recording", str(n))
+        self.update(callback(3, "decline:4"))
+        self.assertFalse(self.outbox(1))
+        self.update(callback(3, "view:4"))
+        self.assertEqual(self.outbox(3)[-1][0], "sendMessage")
+        self.update(callback(2, "view:4"))
+        self.assertEqual(self.outbox(2)[-1][0], "sendVoice")
+
+    def test_stale_notifications_are_skipped_even_on_retry(self):
+        self.connect(2)
+        with self.db:
+            self.db.execute("DELETE FROM outbox")
+        self.publish_active(1, "B2 Отдать", text="Истекает")
+        self.publish_active(1, "B2 Отдать", text="Закрывается")
+        self.publish_active(1, "B2 Отдать", text="Уже просмотрен")
+        api = Mock()
+        with self.db:
+            self.db.execute("DELETE FROM outbox WHERE method<>'activePingNotice'")
+        api.call.side_effect = TelegramError("sendMessage", 429, 1)
+        flush_outbox(self.db, api)
+        self.assertIn("Новый активный пинг", api.call.call_args_list[-1].kwargs["text"])
+        self.update(callback(1, "close:2"))
+        self.update(callback(2, "view:3"))
+        with self.db:
+            self.db.execute("UPDATE active_pings SET expires_at = 1 WHERE ping_id = 1")
+            self.db.execute("UPDATE outbox SET due_at=0")
+        api.reset_mock()
+        api.call.side_effect = None
+        flush_outbox(self.db, api)
+        self.assertFalse(any(call.kwargs.get("text", "").startswith("Новый активный пинг")
+                             for call in api.call.call_args_list))
+        self.publish_active(1, "B2 Отдать", text="Меняется круг")
+        self.update(callback(2, "net:removeok:1"))
+        self.assertFalse(self.db.execute("SELECT 1 FROM outbox WHERE method='activePingNotice'").fetchone())
+
     def test_active_discovery_from_menu_and_private_contact(self):
         self.connect(2)
         before = len(self.outbox(2))
@@ -507,7 +568,7 @@ class BotTest(unittest.TestCase):
         self.bot.process_update(sent)
         self.update(callback(1, sent["callback_query"]["data"]))
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM active_pings").fetchone()[0], 1)
-        self.assertEqual(len(self.outbox(2)), before)
+        self.assertEqual(len(self.outbox(2)), before + 1)
         self.update(message(2, "/start"))
         self.click(2, "Поиск пингов")
         self.click(2, "Инф ↑ · 1")

@@ -5,6 +5,8 @@ import time
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
+from .active import NOTICE_METHOD, active_notice
+
 
 class TelegramError(Exception):
     def __init__(self, method: str, code: int, retry_after: int = 0):
@@ -64,7 +66,11 @@ def flush_outbox(db, api: Telegram, limit: int = 20) -> None:
 
     for row in rows:
         try:
-            api.call(row["method"], **json.loads(row["payload"]))
+            method, payload = row["method"], json.loads(row["payload"])
+            if method == NOTICE_METHOD:
+                method, payload = "sendMessage", active_notice(db, **payload)
+            if payload is not None:
+                api.call(method, **payload)
         except TelegramError as error:
             logging.warning("Сообщение в очереди %s. %s", row["id"], error)
             if error.code == 0 or error.code == 429 or error.code >= 500:

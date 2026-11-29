@@ -151,6 +151,8 @@ CREATE TABLE IF NOT EXISTS outbox (
     attempts INTEGER NOT NULL DEFAULT 0
 );
 
+CREATE INDEX IF NOT EXISTS outbox_by_chat ON outbox (json_extract(payload, '$.chat_id'), id);
+
 CREATE TABLE IF NOT EXISTS outbox_pairs (
     message INTEGER PRIMARY KEY REFERENCES outbox(id) ON DELETE CASCADE,
     first_user INTEGER NOT NULL,

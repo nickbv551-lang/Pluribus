@@ -32,3 +32,18 @@ def chat_button(person):
         else f'tg://user?id={person["id"]}'
     )
     return {"text": "Открыть чат в Telegram", "url": url}
+
+
+def response_buttons(ping_id, preview=False):
+    return [[
+        button("Посмотреть", f"view:{ping_id}") if preview else button("Принять", f"accept:{ping_id}"),
+        button("Отказаться", f"decline:{ping_id}"),
+    ]]
+
+
+def ping_heading(ping_id, sender, cell, is_close, title="Пинг"):
+    return f"{title} №{ping_id} от {marked_label(sender, is_close)}\n{cell} · {CELLS[cell]}"
+
+
+def complementary_cell(cell):
+    return cell[0] + {"1": "2", "2": "1", "3": "3"}[cell[1]]

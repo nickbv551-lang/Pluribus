@@ -1,8 +1,8 @@
 import time
 
 from .admin_data import log_activity
-from .matrix import CELLS, button, marked_label
-from .storage import send
+from .matrix import CELLS, button, complementary_cell, marked_label, ping_heading, response_buttons
+from .storage import message_payload, send
 
 
 DURATIONS = {"3": "3 часа", "1": "1 час", "24": "Сутки", "0": "Пока не закрою"}
@@ -10,8 +10,7 @@ MODES = {"all", "fit", "all_close", "fit_close", "all_out", "fit_out"}
 PAGE_SIZE = 6
 LIVE = "a.closed = 0 AND (a.expires_at = 0 OR a.expires_at > ?)"
 OWN = f"FROM pings p JOIN active_pings a ON a.ping_id = p.id WHERE p.owner = ? AND {LIVE}"
-NETWORK = f"""
-    FROM (SELECT ? AS viewer) v
+VISIBLE_PINGS = f"""
     JOIN active_pings a
     JOIN pings p ON p.id = a.ping_id
     JOIN users u ON u.id = p.owner
@@ -23,6 +22,44 @@ NETWORK = f"""
       AND NOT EXISTS (SELECT 1 FROM blocks WHERE (owner = v.viewer AND peer = p.owner)
                       OR (owner = p.owner AND peer = v.viewer))
 """
+
+NETWORK = " FROM (SELECT ? AS viewer) v " + VISIBLE_PINGS
+NOTICE_METHOD = "activePingNotice"
+
+
+def enqueue_active_notices(db, owner, ping_id, public):
+    # Take the audience snapshot in the same transaction as publication.
+    if public:
+        audience, params = "SELECT id AS viewer FROM users", ()
+    else:
+        audience, params = "SELECT peer_id AS viewer FROM contacts WHERE user_id = ?", (owner,)
+    previous = db.execute("SELECT COALESCE(MAX(id), 0) AS last FROM outbox").fetchone()["last"]
+    db.execute(
+        f"""INSERT INTO outbox (method, payload)
+            SELECT ?, json_object('chat_id', v.viewer, 'ping_id', p.id)
+            FROM ({audience}) v {VISIBLE_PINGS} AND p.id = ?""",
+        (NOTICE_METHOD, *params, int(time.time()), ping_id),
+    )
+    # Reuse the existing removal of queued messages when a relationship ends.
+    db.execute("""INSERT INTO outbox_pairs (message, first_user, second_user)
+                  SELECT id, MIN(?, json_extract(payload, '$.chat_id')), MAX(?, json_extract(payload, '$.chat_id'))
+                  FROM outbox WHERE id > ? AND method = ?""", (owner, owner, previous, NOTICE_METHOD))
+
+
+def active_notice(db, chat_id, ping_id):
+    now = int(time.time())
+    sender = db.execute(
+        "SELECT u.name, u.username, p.cell, f.peer_id IS NOT NULL AS starred " + NETWORK +
+        " AND p.id = ? AND d.ping_id IS NULL", (chat_id, now, ping_id),
+    ).fetchone()
+    if not sender:
+        return None
+    text = ping_heading(ping_id, sender, sender["cell"], sender["starred"], title="Новый активный пинг")
+    match = db.execute("SELECT 1 " + OWN + " AND p.cell = ? LIMIT 1",
+                       (chat_id, now, complementary_cell(sender["cell"]))).fetchone()
+    if match:
+        text += "\nПодходит к твоему активному намерению."
+    return message_payload(chat_id, text, response_buttons(ping_id, preview=True))
 
 
 def duration_buttons(prefix):
@@ -81,6 +118,8 @@ class ActivePings:
         send(self.db, owner, f"Пинг №{ping_id} теперь виден {audience}. Срок — {DURATIONS[hours].lower()}.",
              [[button("Мои пинги", "mine"), button("Поиск пингов", "browse:all")]])
 
+        enqueue_active_notices(self.db, owner, ping_id, public)
+
     def is_published(self, ping_id):
         return self.db.execute("SELECT 1 FROM active_pings WHERE ping_id = ?", (ping_id,)).fetchone() is not None
 
@@ -90,7 +129,7 @@ class ActivePings:
         if not visible:
             send(self.db, viewer, "Этот пинг больше недоступен.", [[button("К матрице", "browse:all")]])
             return False
-        if action == "view":
+        if action in {"view", "decline"}:
             self.db.execute("INSERT OR IGNORE INTO deliveries (ping_id, recipient) VALUES (?, ?)", (ping_id, viewer))
             self.db.execute("INSERT OR IGNORE INTO delivery_previews (ping_id, recipient) VALUES (?, ?)", (ping_id, viewer))
         return True
@@ -108,8 +147,7 @@ class ActivePings:
             query += " AND f.peer_id IS NOT NULL"
         if mode.startswith("fit"):
             own = self.own_cells(viewer, now)
-            opposite = {"1": "2", "2": "1", "3": "3"}
-            cells = [cell[0] + opposite[cell[1]] for cell in own]
+            cells = [complementary_cell(cell) for cell in own]
             if not cells:
                 return query + " AND 0", args
             query += " AND p.cell IN (" + ",".join("?" for _ in cells) + ")"
