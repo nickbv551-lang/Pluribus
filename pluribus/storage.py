@@ -56,6 +56,14 @@ CREATE TABLE IF NOT EXISTS deliveries (
     PRIMARY KEY (ping_id, recipient)
 );
 
+CREATE TABLE IF NOT EXISTS delivery_previews (
+    ping_id INTEGER NOT NULL,
+    recipient INTEGER NOT NULL,
+    viewed INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (ping_id, recipient),
+    FOREIGN KEY (ping_id, recipient) REFERENCES deliveries(ping_id, recipient)
+);
+
 CREATE TABLE IF NOT EXISTS reply_drafts (
     owner INTEGER PRIMARY KEY REFERENCES users(id),
     ping_id INTEGER NOT NULL,

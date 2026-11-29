@@ -72,7 +72,7 @@ class BotTest(unittest.TestCase):
         count = self.db.execute("SELECT COUNT(*) FROM contacts WHERE user_id = 1").fetchone()[0]
         return self.click(1, f"Отправить в мою сеть ({count})")
 
-    def test_text_ping_details_and_acceptance(self):
+    def test_text_ping_is_hidden_until_opened_by_recipient(self):
         self.connect(2)
         self.connect(3)
         update = self.create_ping(recipient=2, text="Ищу мотомастерскую")
@@ -80,16 +80,26 @@ class BotTest(unittest.TestCase):
         method, ping = self.outbox(2)[-1]
         self.assertEqual(method, "sendMessage")
         self.assertIn("B1 · Взять информацию", ping["text"])
-        self.assertIn("Ищу мотомастерскую", ping["text"])
+        self.assertNotIn("Ищу мотомастерскую", ping["text"])
+        self.assertEqual(
+            [key["text"] for key in ping["reply_markup"]["inline_keyboard"][0]],
+            ["Посмотреть", "Отказаться"],
+        )
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM pings").fetchone()[0], 1)
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM deliveries").fetchone()[0], 1)
 
-        self.update(callback(3, "accept:1"))
+        unrelated_count = len(self.outbox(3))
+        self.update(callback(3, "view:1"))
+        self.assertEqual(len(self.outbox(3)), unrelated_count)
+        self.update(callback(2, "accept:1"))
         self.assertEqual(self.db.execute("SELECT status FROM deliveries").fetchone()[0], "pending")
-        self.click(2, "Запросить подробности")
-        self.click(1, "Ответить")
-        self.update(message(1, "Предпочтительно рядом с Банг-Тао"))
-        self.assertIn("Банг-Тао", self.outbox(2)[-1][1]["text"])
+        self.update(callback(2, "view:1"))
+        content = self.outbox(2)[-1][1]
+        self.assertIn("Ищу мотомастерскую", content["text"])
+        self.assertEqual(
+            [key["text"] for key in content["reply_markup"]["inline_keyboard"][0]],
+            ["Принять", "Отказаться"],
+        )
         self.click(2, "Принять")
         links = [self.outbox(user)[-1][1]["reply_markup"]["inline_keyboard"][0][0]["url"] for user in (1, 2)]
         self.assertEqual(links, ["https://t.me/user2", "https://t.me/user1"])
@@ -99,16 +109,35 @@ class BotTest(unittest.TestCase):
         self.assertEqual(len(self.outbox(1)), sender_count)
         self.assertEqual(self.db.execute("SELECT status FROM deliveries").fetchone()[0], "accepted")
 
+    def test_legacy_ping_can_still_request_details(self):
+        self.connect(2)
+        self.create_ping(recipient=2, text="Ищу мотомастерскую")
+        with self.db:
+            self.db.execute("DELETE FROM delivery_previews WHERE ping_id = 1 AND recipient = 2")
+        self.update(callback(2, "details:1"))
+        self.click(1, "Ответить")
+        self.update(message(1, "Предпочтительно рядом с Банг-Тао"))
+        self.assertIn("Банг-Тао", self.outbox(2)[-1][1]["text"])
+        self.click(2, "Принять")
+        self.assertEqual(self.db.execute("SELECT status FROM deliveries").fetchone()[0], "accepted")
+
     def test_network_voice_and_independent_responses(self):
         self.connect(2)
         self.connect(3)
         self.create_ping(cell="A2 Отдать", voice={"file_id": "voice-file"}, caption="Описание")
         for user in (2, 3):
             method, payload = self.outbox(user)[-1]
-            self.assertEqual(method, "sendVoice")
-            self.assertEqual(payload["voice"], "voice-file")
-            self.assertIn("Описание", payload["caption"])
+            self.assertEqual(method, "sendMessage")
+            self.assertIn("A2 · Отдать ресурс", payload["text"])
+            self.assertNotIn("Описание", payload["text"])
         self.click(2, "Отказаться")
+        self.update(callback(2, "view:1"))
+        self.assertFalse(any(method == "sendVoice" for method, _ in self.outbox(2)))
+        self.click(3, "Посмотреть")
+        method, payload = self.outbox(3)[-1]
+        self.assertEqual(method, "sendVoice")
+        self.assertEqual(payload["voice"], "voice-file")
+        self.assertIn("Описание", payload["caption"])
         self.click(3, "Принять")
         states = self.db.execute("SELECT status FROM deliveries ORDER BY recipient").fetchall()
         self.assertEqual([row["status"] for row in states], ["declined", "accepted"])
@@ -117,11 +146,15 @@ class BotTest(unittest.TestCase):
         self.connect(2)
         caption = "x" * 1024
         self.create_ping(recipient=2, cell="C3 Породить", video={"file_id": "video-file"}, caption=caption)
+        self.assertEqual(self.outbox(2)[-1][0], "sendMessage")
+        self.click(2, "Посмотреть")
         heading, video = self.outbox(2)[-2:]
         self.assertIn("C3 · Породить состояние", heading[1]["text"])
         self.assertEqual(video[0], "sendVideo")
         self.assertEqual(video[1]["video"], "video-file")
         self.assertEqual(video[1]["caption"], caption)
+        self.update(callback(2, "view:1"))
+        self.assertEqual(sum(method == "sendVideo" for method, _ in self.outbox(2)), 1)
 
     def test_invitation_is_one_time_and_draft_survives_connecting(self):
         self.update(message(1, "/ping"))
@@ -134,6 +167,7 @@ class BotTest(unittest.TestCase):
         self.assertIn("уже использовано", self.outbox(3)[-1][1]["text"])
         self.update(callback(1, refresh))
         self.click(1, "Участник 2 (@user2)")
+        self.click(2, "Посмотреть")
         self.assertIn("настроиться", self.outbox(2)[-1][1]["text"])
 
     def test_outbox_retries_without_overtaking_earlier_message(self):

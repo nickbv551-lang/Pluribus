@@ -49,14 +49,15 @@ def chat_button(person):
     return {"text": "Открыть чат в Telegram", "url": url}
 
 
-def response_buttons(ping_id, include_details=True):
-    rows = [[
-        button("Принять", f"accept:{ping_id}"),
+def response_buttons(ping_id, preview=False):
+    return [[
+        button("Посмотреть", f"view:{ping_id}") if preview else button("Принять", f"accept:{ping_id}"),
         button("Отказаться", f"decline:{ping_id}"),
     ]]
-    if include_details:
-        rows.append([button("Запросить подробности", f"details:{ping_id}")])
-    return rows
+
+
+def ping_heading(ping_id, sender, cell):
+    return f"Пинг №{ping_id} от {label(sender)}\n{cell} · {CELLS[cell]}"
 
 
 def fits(text, limit):
@@ -129,8 +130,8 @@ class Bot:
         elif action in {"cell", "audience", "send", "cancel"}:
             token, _, value = arguments.partition(":")
             self.edit_draft(owner, action, token, value)
-        elif action in RESPONSES and arguments.isascii() and arguments.isdecimal():
-            self.respond(owner, int(arguments), RESPONSES[action])
+        elif (action == "view" or action in RESPONSES) and arguments.isascii() and arguments.isdecimal():
+            self.respond(owner, int(arguments), action)
         elif action == "reply":
             ping_id, _, recipient = arguments.partition(":")
             if all(value.isascii() and value.isdecimal() for value in (ping_id, recipient)):
@@ -323,20 +324,23 @@ class Bot:
             (owner, draft["cell"], draft["kind"], draft["content"], draft["caption"]),
         ).fetchone()["id"]
         sender = self.db.execute("SELECT * FROM users WHERE id = ?", (owner,)).fetchone()
-        heading = f'Пинг №{ping_id} от {label(sender)}\n{draft["cell"]} · {CELLS[draft["cell"]]}'
-        buttons = response_buttons(ping_id)
+        heading = ping_heading(ping_id, sender, draft["cell"])
+        buttons = response_buttons(ping_id, preview=True)
         for peer in recipients:
             recipient = peer["id"]
             self.db.execute(
                 "INSERT INTO deliveries (ping_id, recipient) VALUES (?, ?)", (ping_id, recipient),
             )
-            self.queue_ping(recipient, draft, heading, buttons)
+            self.db.execute(
+                "INSERT INTO delivery_previews (ping_id, recipient) VALUES (?, ?)", (ping_id, recipient),
+            )
+            send(self.db, recipient, heading, buttons)
         self.db.execute("DELETE FROM drafts WHERE owner = ?", (owner,))
         send(self.db, owner, f"Пинг №{ping_id} поставлен в очередь. Получателей: {len(recipients)}.")
 
-    def queue_ping(self, recipient, draft, heading, buttons):
-        media = draft["kind"]
-        content = draft["content"] if media == "text" else draft["caption"]
+    def queue_ping(self, recipient, ping, heading, buttons):
+        media = ping["kind"]
+        content = ping["content"] if media == "text" else ping["caption"]
         combined = f"{heading}\n\n{content}" if content else heading
         if not fits(combined, 4096 if media == "text" else 1024):
             send(self.db, recipient, heading)
@@ -346,23 +350,49 @@ class Bot:
         else:
             queue(
                 self.db, {"voice": "sendVoice", "video": "sendVideo"}[media],
-                chat_id=recipient, **{media: draft["content"]}, caption=combined,
+                chat_id=recipient, **{media: ping["content"]}, caption=combined,
                 reply_markup={"inline_keyboard": buttons},
             )
 
-    def respond(self, recipient, ping_id, status):
+    def respond(self, recipient, ping_id, action):
         sender = self.db.execute(
             """
-            SELECT users.*, deliveries.status FROM deliveries
+            SELECT users.*, pings.cell, pings.kind, pings.content, pings.caption,
+                   deliveries.status, delivery_previews.viewed
+            FROM deliveries
             JOIN pings ON pings.id = deliveries.ping_id
             JOIN users ON users.id = pings.owner
-            WHERE deliveries.ping_id = ? AND recipient = ?
+            LEFT JOIN delivery_previews USING (ping_id, recipient)
+            WHERE deliveries.ping_id = ? AND deliveries.recipient = ?
             """,
             (ping_id, recipient),
         ).fetchone()
         if not sender:
             return
-        if sender["status"] in {"accepted", "declined"} or sender["status"] == status:
+        if sender["status"] in {"accepted", "declined"}:
+            send(self.db, recipient, "Этот отклик уже учтён.")
+            return
+
+        if action == "view":
+            if sender["viewed"] == 0:
+                self.db.execute(
+                    "UPDATE delivery_previews SET viewed = 1 WHERE ping_id = ? AND recipient = ?",
+                    (ping_id, recipient),
+                )
+                heading = ping_heading(ping_id, sender, sender["cell"])
+                self.queue_ping(recipient, sender, heading, response_buttons(ping_id))
+            elif sender["viewed"]:
+                send(self.db, recipient, "Этот пинг уже открыт.")
+            return
+
+        status = RESPONSES[action]
+        if status == "accepted" and sender["viewed"] == 0:
+            send(self.db, recipient, "Сначала нажмите «Посмотреть».")
+            return
+        # Only messages sent before previews offered to request details.
+        if status == "details" and sender["viewed"] is not None:
+            return
+        if sender["status"] == status:
             send(self.db, recipient, "Этот отклик уже учтён.")
             return
 
@@ -429,5 +459,5 @@ class Bot:
             text = f"{heading}\n\n{text}"
         else:
             send(self.db, recipient, heading)
-        send(self.db, recipient, text, response_buttons(ping_id, include_details=False))
+        send(self.db, recipient, text, response_buttons(ping_id))
         send(self.db, owner, "Подробности отправлены.")
