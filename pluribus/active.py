@@ -2,7 +2,7 @@ import time
 
 from .admin_data import log_activity
 from .matrix import CELLS, button, complementary_cell, marked_label, ping_heading, response_buttons
-from .storage import message_payload, send
+from .storage import message_payload, queue_ping, send
 
 
 DURATIONS = {"3": "3 часа", "1": "1 час", "24": "Сутки", "0": "Пока не закрою"}
@@ -79,6 +79,14 @@ def time_left(expiry, now):
     return f"ещё {minutes // 60} ч {minutes % 60} мин" if minutes >= 60 else f"ещё {minutes} мин"
 
 
+def ping_excerpt(row):
+    content = row["content"] if row["kind"] == "text" else row["caption"]
+    excerpt = " ".join(content.split())
+    if not excerpt:
+        return {"voice": "🎙 Голосовое", "video": "🎬 Видео"}.get(row["kind"], "Текст")
+    return excerpt if len(excerpt) <= 42 else excerpt[:41].rstrip() + "…"
+
+
 def number(raw):
     return raw.isascii() and raw.isdecimal() and len(raw) <= 15
 
@@ -97,8 +105,8 @@ class ActivePings:
                 self.results(owner, mode, cell, int(cursor))
         elif action == "mine" and (not arguments or number(arguments)):
             self.mine(owner, int(arguments or 0))
-        elif action in {"manage", "close"} and number(arguments):
-            self.manage(owner, int(arguments), close=action == "close")
+        elif action in {"manage", "close", "term"} and number(arguments):
+            self.manage(owner, int(arguments), action=action)
         elif action == "term" and len(parts) == 2 and number(parts[0]) and parts[1] in DURATIONS:
             self.manage(owner, int(parts[0]), hours=parts[1])
 
@@ -210,34 +218,43 @@ class ActivePings:
 
     def mine(self, owner, cursor=0):
         now = int(time.time())
-        query = "SELECT p.id, p.cell, a.expires_at " + OWN
+        query = "SELECT p.id, p.cell, p.kind, p.content, p.caption " + OWN
         args = [owner, now]
         if cursor:
             query += " AND p.id < ?"
             args.append(cursor)
         found = self.db.execute(query + " ORDER BY p.id DESC LIMIT ?", (*args, PAGE_SIZE + 1)).fetchall()
-        rows = [[button(f'№{row["id"]} · {CELLS[row["cell"]]} · {time_left(row["expires_at"], now)}',
+        rows = [[button(f'№{row["id"]} · {row["cell"]} · {ping_excerpt(row)}',
                         f'manage:{row["id"]}')] for row in found[:PAGE_SIZE]]
         if len(found) > PAGE_SIZE:
             rows.append([button("Ещё пинги", f'mine:{found[PAGE_SIZE - 1]["id"]}')])
         rows.extend([[button("Создать пинг", "new:mine"), button("Поиск пингов", "browse:all")]])
-        prompt = "Выбери пинг, чтобы поменять срок или закрыть его." if found else "Здесь пока нет активных пингов."
+        prompt = "Нажми на пинг, чтобы открыть своё сообщение." if found else "Здесь пока нет активных пингов."
         send(self.db, owner, f"Мои пинги\n\n{prompt}", rows)
 
-    def manage(self, owner, ping_id, hours=None, close=False):
+    def manage(self, owner, ping_id, action="manage", hours=None):
         now = int(time.time())
-        row = self.db.execute("SELECT p.cell, a.expires_at " + OWN + " AND p.id = ?", (owner, now, ping_id)).fetchone()
+        row = self.db.execute(
+            "SELECT p.cell, p.kind, p.content, p.caption, a.expires_at, "
+            "EXISTS (SELECT 1 FROM public_pings WHERE ping_id = p.id) AS public "
+            + OWN + " AND p.id = ?", (owner, now, ping_id),
+        ).fetchone()
         if not row:
             send(self.db, owner, "Этот пинг недоступен.", back="mine")
-        elif close:
+        elif action == "close":
             self.db.execute("UPDATE active_pings SET closed = 1 WHERE ping_id = ?", (ping_id,))
             log_activity(self.db, owner, "closed", ping_id)
             send(self.db, owner, f"Пинг №{ping_id} закрыт.", back="mine")
+        elif action == "term":
+            send(self.db, owner, f"Выбери новый срок для пинга №{ping_id}. Он начнётся с момента выбора.",
+                 duration_buttons(f"term:{ping_id}"), back=f"manage:{ping_id}")
         else:
             expiry = row["expires_at"]
             if hours is not None:
                 expiry = expires_at(hours)
                 self.db.execute("UPDATE active_pings SET expires_at = ? WHERE ping_id = ?", (expiry, ping_id))
-            rows = duration_buttons(f"term:{ping_id}") + [[button("Закрыть пинг", f"close:{ping_id}")]]
-            send(self.db, owner, f'Пинг №{ping_id} · {CELLS[row["cell"]]}\nДействует {time_left(expiry, now)}.\n\n'
-                 "Новый срок отсчитывается с момента выбора.", rows, back="mine")
+            audience = "Всем в боте" if row["public"] else "Только моему кругу"
+            heading = (f'Пинг №{ping_id} · {row["cell"]} · {CELLS[row["cell"]]}\n'
+                       f'Кому виден: {audience}\nДействует {time_left(expiry, now)}.')
+            rows = [[button("Изменить срок", f"term:{ping_id}"), button("Закрыть пинг", f"close:{ping_id}")]]
+            queue_ping(self.db, owner, row, heading, rows, back="mine")

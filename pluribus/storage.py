@@ -217,6 +217,27 @@ def send(db: sqlite3.Connection, chat_id: int, text: str, buttons=None, *, peer=
     queue(db, "sendMessage", peer=peer, **message_payload(chat_id, text, buttons, parse_mode=parse_mode, back=back))
 
 
+def fits(text, limit):
+    return len(text.encode("utf-16-le")) // 2 <= limit
+
+
+def queue_ping(db, recipient, ping, heading, buttons, back, *, peer=None):
+    media = ping["kind"]
+    content = ping["content"] if media == "text" else ping["caption"]
+    combined = f"{heading}\n\n{content}" if content else heading
+    if not fits(combined, 4096 if media == "text" else 1024):
+        send(db, recipient, heading, peer=peer)
+        combined = content
+    if media == "text":
+        send(db, recipient, combined, buttons, peer=peer, back=back)
+    else:
+        queue(
+            db, {"voice": "sendVoice", "video": "sendVideo"}[media],
+            chat_id=recipient, peer=peer, **{media: ping["content"]}, caption=combined,
+            reply_markup={"inline_keyboard": [*buttons, navigation_row(back)]},
+        )
+
+
 def remember_update(db: sqlite3.Connection, update_id: int) -> None:
     db.execute(
         """

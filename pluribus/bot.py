@@ -4,9 +4,9 @@ from html import escape
 from .admin_data import log_activity, welcome_settings
 from .active import MODES, ActivePings, duration_buttons, number
 from .guide import show_guide
-from .matrix import ACTIONS, CELLS, MATRIX, MATRIX_LABELS, button, chat_button, label, navigation_row, ping_heading, response_buttons
+from .matrix import ACTIONS, CELLS, MATRIX, MATRIX_LABELS, button, chat_button, label, ping_heading, response_buttons
 from .network import Network
-from .storage import last_update, message_payload, queue, remember_update, send
+from .storage import fits, last_update, message_payload, queue, queue_ping, remember_update, send
 
 
 RESPONSES = {
@@ -26,10 +26,6 @@ COMMANDS = [
     {"command": "circle", "description": "Мой круг"},
     {"command": "cancel", "description": "Отменить текущее действие"},
 ]
-
-
-def fits(text, limit):
-    return len(text.encode("utf-16-le")) // 2 <= limit
 
 
 def welcome_messages(owner, welcome):
@@ -343,22 +339,6 @@ class Bot:
         self.db.execute("DELETE FROM drafts WHERE owner = ?", (owner,))
         send(self.db, owner, f"Пинг №{ping_id} поставлен в очередь. Получателей: {len(recipients)}.")
 
-    def queue_ping(self, recipient, ping, heading, buttons, back):
-        media = ping["kind"]
-        content = ping["content"] if media == "text" else ping["caption"]
-        combined = f"{heading}\n\n{content}" if content else heading
-        if not fits(combined, 4096 if media == "text" else 1024):
-            send(self.db, recipient, heading, peer=ping["id"])
-            combined = content
-        if media == "text":
-            send(self.db, recipient, combined, buttons, peer=ping["id"], back=back)
-        else:
-            queue(
-                self.db, {"voice": "sendVoice", "video": "sendVideo"}[media],
-                chat_id=recipient, peer=ping["id"], **{media: ping["content"]}, caption=combined,
-                reply_markup={"inline_keyboard": [*buttons, navigation_row(back)]},
-            )
-
     def respond(self, recipient, ping_id, action, back="menu"):
         active = self.active.is_published(ping_id)
         if active and not self.active.prepare_response(recipient, ping_id, action):
@@ -402,7 +382,7 @@ class Bot:
                     buttons[0][0] = button("Откликнуться", f"accept:{ping_id}")
                 if not connected:
                     buttons.append([button("Заблокировать", f'net:ban:{sender["id"]}')])
-                self.queue_ping(recipient, sender, heading, buttons, back)
+                queue_ping(self.db, recipient, sender, heading, buttons, back, peer=sender["id"])
                 if not sender["viewed"]:
                     log_activity(self.db, recipient, "viewed", ping_id)
             elif sender["viewed"]:

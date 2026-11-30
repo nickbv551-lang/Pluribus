@@ -698,6 +698,46 @@ class BotTest(unittest.TestCase):
         self.update(message(2, "/browse"))
         self.assertIn("Инф ↑ · 6", [key["text"] for key in self.keys(2)])
 
+    def test_mine_previews_original_content_privately(self):
+        self.connect(2)
+        for kind, method, caption, public in [
+            ("text", "sendMessage", "", False),
+            ("voice", "sendVoice", "", True),
+            ("video", "sendVideo", "Репетиция\nвдвоём", False),
+        ]:
+            with self.subTest(kind=kind):
+                text = "Моя история " * 340
+                content = {"text": text} if kind == "text" else {kind: {"file_id": "media-id"}, "caption": caption}
+                self.publish_active(1, "B2 Отдать", public=public, **content)
+                other_messages = len(self.outbox(2))
+                self.click(1, "Мои пинги")
+                label = self.keys(1)[0]["text"]
+                self.assertIn("B2", label)
+                self.assertIn({"text": "Моя история", "voice": "🎙 Голосовое", "video": "Репетиция вдвоём"}[kind], label)
+                self.click(1, label)
+                last_method, payload = self.outbox(1)[-1]
+                self.assertEqual(last_method, method)
+                if kind == "text":
+                    self.assertTrue(label.endswith("…"))
+                    self.assertEqual(payload["text"], text)
+                    heading = self.outbox(1)[-2][1]["text"]
+                else:
+                    self.assertEqual(payload[kind], "media-id")
+                    heading = payload["caption"]
+                    self.assertIn(caption, heading)
+                self.assertIn("B2 · Отдать информацию", heading)
+                self.assertIn("Всем в боте" if public else "Только моему кругу", heading)
+                self.assertIn("Действует", heading)
+                self.assertEqual([k["text"] for k in self.keys(1)],
+                                 ["Изменить срок", "Закрыть пинг", "Назад", "В главное меню"])
+                self.click(1, "Изменить срок")
+                self.click(1, "Назад")
+                self.assertEqual(self.outbox(1)[-1][0], method)
+                self.click(1, "Назад")
+                self.assertEqual(self.keys(1)[0]["text"], label)
+                self.assertEqual(len(self.outbox(2)), other_messages)
+                self.assertEqual(self.db.execute("SELECT COUNT(*) FROM deliveries").fetchone()[0], 0)
+
     def test_active_lifetime_owner_controls_and_stale_buttons(self):
         from unittest.mock import patch
 
@@ -705,12 +745,13 @@ class BotTest(unittest.TestCase):
         with patch("time.time", return_value=1000):
             self.publish_active(1, "A2 Отдать", text="Секретное содержание")
             self.assertEqual(self.db.execute("SELECT expires_at FROM active_pings").fetchone()[0], 11800)
-            for data in ("view:1", "term:1:0", "close:1"):
+            for data in ("view:1", "manage:1", "term:1", "term:1:0", "close:1"):
                 self.update(callback(3, data))
                 self.assertNotIn("Секретное содержание", str(self.outbox(3)[-1]))
             self.update(callback(2, "view:1"))
             self.update(message(1, "/mine"))
             self.click(1, self.keys(1)[0]["text"])
+            self.click(1, "Изменить срок")
             self.click(1, "1 час")
         with patch("time.time", return_value=4600):
             self.update(message(2, "/browse"))
@@ -724,8 +765,10 @@ class BotTest(unittest.TestCase):
             self.assertEqual(self.outbox(2)[-1][1]["video"], "guitar")
             self.update(message(1, "/mine"))
             self.click(1, self.keys(1)[0]["text"])
+            self.click(1, "Изменить срок")
             self.click(1, "Сутки")
             self.assertEqual(self.db.execute("SELECT expires_at FROM active_pings WHERE ping_id=2").fetchone()[0], 91000)
+            self.click(1, "Изменить срок")
             self.click(1, "Пока не закрою")
             self.click(1, "Закрыть пинг")
             self.update(callback(2, "accept:2"))
